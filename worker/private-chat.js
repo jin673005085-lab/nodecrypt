@@ -1,7 +1,7 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import {
-  MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_MEMBERS, SESSION_SECONDS, isId, isUuid, encode, random, digest, text,
-  identityProof, roomProof, memberProof, messageProof, loginProof, verify,
+  MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_MEMBERS, MAX_TAG, SESSION_SECONDS, isId, isUuid, encode, random, digest, text,
+  identityProof, tagChangeProof, roomProof, memberProof, messageProof, loginProof, verify,
 } from '../client/js/private-protocol.js';
 
 const mount = '/api/private/';
@@ -112,6 +112,7 @@ export class PrivateChat {
     this.sql = state.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, tag INTEGER UNIQUE NOT NULL, box TEXT NOT NULL, proof TEXT NOT NULL, admin INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS retired_tags (tag INTEGER PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id));
       CREATE TABLE IF NOT EXISTS avatars (account TEXT PRIMARY KEY REFERENCES accounts(id), revision TEXT NOT NULL, type TEXT NOT NULL, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, secret TEXT UNIQUE NOT NULL, label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL);
@@ -166,6 +167,7 @@ export class PrivateChat {
 
     const session = await this.session(request);
     if (method === 'GET' && path === 'me') return json(session.account);
+    if (method === 'POST' && path === 'me') return this.editProfile(session.account, data);
     if (method === 'GET' && path === 'avatars') return json(this.list('SELECT account, revision FROM avatars'));
     if (method === 'POST' && path === 'avatars') return this.saveAvatar(session.account, request);
     if (method === 'GET' && path.startsWith('avatars/')) return this.avatar(path.slice('avatars/'.length));
@@ -267,14 +269,12 @@ export class PrivateChat {
     const secret = await hash(data.code);
     this.checkEnrollment(secret, data.setup);
     if (!(await verify(data.id, identityProof(data), data.proof))) fail(400, '账户密钥验证失败');
-    if (this.one('SELECT 1 FROM accounts WHERE id = ?', data.id)) fail(409, '账户已存在，请登录');
-    const legacy = typeof data.legacy === 'string' && /^[a-f0-9]{64}$/.test(data.legacy) ? data.legacy : null;
-    const tag = await this.allocateTag(data.id, legacy);
     const token = encode(random());
     const hashed = await hash(token);
     return this.transaction(() => {
       this.checkEnrollment(secret, data.setup);
-      if (this.one('SELECT 1 FROM accounts WHERE id = ? OR tag = ?', data.id, tag)) fail(409, '该身份已绑定，请使用恢复密钥登录');
+      if (this.one('SELECT 1 FROM accounts WHERE id = ?', data.id)) fail(409, '账户已存在，请登录');
+      const tag = this.allocateTag();
       const account = { id: data.id, name: data.name, tag, box: data.box, proof: data.proof, admin: Number(data.setup) };
       this.sql.exec('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?)', account.id, account.name, account.tag, account.box, account.proof, account.admin);
       if (!data.setup) this.sql.exec('UPDATE invites SET used_by = ? WHERE secret = ?', account.id, secret);
@@ -282,15 +282,40 @@ export class PrivateChat {
     });
   }
 
-  async allocateTag(id, legacy) {
-    const namespace = this.env.CHAT_ROOM;
-    const response = await namespace.get(namespace.idFromName('chat-room')).fetch('https://melody.internal/internal/private-profile', {
-      method: 'POST', body: JSON.stringify({ id, legacy }),
-    });
-    if (!response.ok) fail(503, '无法分配昵称编号，请重试');
-    const { tag } = await response.json();
-    if (!Number.isSafeInteger(tag) || tag < 1) fail(503, '无法分配昵称编号，请重试');
+  allocateTag() {
+    const used = this.list('SELECT tag FROM accounts WHERE tag BETWEEN 1 AND 9999 UNION SELECT tag FROM retired_tags WHERE tag BETWEEN 1 AND 9999 ORDER BY tag');
+    // shortcut: registrations use four digits, expand the range if all 9,999 suffixes are reserved.
+    if (used.length === 9999) fail(503, '可分配的四位身份后缀已用完');
+    let tag = randomInt(1, 10_000 - used.length);
+    for (const row of used) {
+      if (row.tag > tag) break;
+      tag++;
+    }
     return tag;
+  }
+
+  async editProfile(account, data) {
+    if (!nameValid(data.name, 24)) fail(400, '请填写有效的昵称');
+    const tag = data.tag === undefined ? account.tag : data.tag;
+    if (data.tag !== undefined) {
+      if (!account.admin) fail(403, '只有管理员可以更改自己的身份后缀');
+      if (!Number.isSafeInteger(tag) || tag < 1 || tag > MAX_TAG) fail(400, '身份后缀须为 1 至 8 位正整数');
+      if (!(await verify(account.id, tagChangeProof(account, tag), data.tagProof))) fail(400, '后缀签名验证失败');
+    }
+    const updated = { ...account, name: data.name, tag, proof: data.proof };
+    if (!(await verify(account.id, identityProof(updated), updated.proof))) fail(400, '昵称签名验证失败');
+    this.transaction(() => {
+      const current = this.one('SELECT name, tag FROM accounts WHERE id = ?', account.id);
+      if (current.name !== account.name || current.tag !== account.tag) fail(409, '账户资料已更新，请重新打开设置');
+      if (tag !== account.tag) {
+        const holder = this.one('SELECT id FROM accounts WHERE tag = ? UNION SELECT account AS id FROM retired_tags WHERE tag = ?', tag, tag);
+        if (holder && holder.id !== account.id) fail(409, '这个后缀已被占用');
+        this.sql.exec('INSERT OR IGNORE INTO retired_tags VALUES (?, ?)', account.tag, account.id);
+      }
+      this.sql.exec('UPDATE accounts SET name = ?, tag = ?, proof = ? WHERE id = ?', updated.name, tag, updated.proof, account.id);
+    });
+    this.notify(null, { profile: true });
+    return json(updated);
   }
 
   challenge(data) {

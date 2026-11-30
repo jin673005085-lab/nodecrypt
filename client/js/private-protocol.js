@@ -3,6 +3,7 @@ export const MAX_AVATAR_EDGE = 1024;
 export const AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/gif'];
 export const MAX_FILE = 8 * 1024 * 1024;
 export const MAX_MEMBERS = 48;
+export const MAX_TAG = 99_999_999;
 export const SESSION_SECONDS = 30 * 86400;
 export const text = new TextEncoder();
 export const isId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
@@ -16,6 +17,7 @@ export const decode = (value) => Uint8Array.from(atob(value.replaceAll('-', '+')
 export const random = () => crypto.getRandomValues(new Uint8Array(32));
 export const digest = async (bytes) => encode(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 export const identityProof = (account) => ['melody-identity-1', account.id, account.name, account.box];
+export const tagChangeProof = (account, tag) => ['melody-tag-change-1', account.id, account.tag, tag];
 export const roomProof = (room) => ['melody-room-1', room.id, room.owner, room.name, room.kind];
 export const memberProof = (room, change) => ['melody-member-1', room, change.version, change.previous, change.actor, change.action, change.target, change.box];
 export const messageProof = (room, sender, message) => ['melody-message-1', room, sender, message.id, message.version, message.body, message.file ?? null];

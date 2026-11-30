@@ -5,7 +5,7 @@
   "main": "worker/index.js",
   "scripts": {
     "build": "vite build",
-    "test": "node --test test/private-chat.test.mjs",
+    "test": "node --test",
     "dev": " wrangler dev",
     "deploy": " wrangler deploy",
     "publish": " wrangler publish",

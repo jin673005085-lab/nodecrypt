@@ -73,8 +73,7 @@ function decrypt(bytes, key, context) {
   return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, bytes.subarray(24), tuple(context), bytes.subarray(0, 24), key);
 }
 
-export async function encryptMessage(room, identity, messageText, file) {
-  const id = crypto.randomUUID();
+export async function encryptMessage(room, identity, messageText, file, id = crypto.randomUUID()) {
   const key = random();
   try {
     const context = (role) => messageContext(room.id, identity.id, id, role);

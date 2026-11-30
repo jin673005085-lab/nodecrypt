@@ -24,7 +24,6 @@
         <h1 id="register-title">邀请注册</h1>
         <label>昵称<input name="nickname" autocomplete="nickname" maxlength="24" required></label>
         <label><span id="enrollment-label">邀请码</span><input name="code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
-        <label id="legacy-profile" class="check" hidden><input type="checkbox" name="legacy" checked><span></span></label>
         <button type="submit">生成恢复密钥</button>
       </form>
       <form id="backup" hidden>
@@ -66,11 +65,14 @@
           <header class="room-header">
             <button id="back" type="button" class="plain">返回</button>
             <div class="room-heading"><h2 id="room-name" tabindex="-1"></h2><p id="room-info"></p></div>
-            <button id="members-button" type="button" class="plain" aria-controls="room-members" aria-expanded="false" hidden>成员</button>
+            <button id="members-button" type="button" class="plain icon-button" aria-label="群成员和群聊操作" title="群成员和群聊操作" aria-controls="room-members" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+            </button>
           </header>
           <div id="timeline" tabindex="0" role="region" aria-label="消息历史">
             <p class="older"><button id="older" type="button" class="plain" hidden>加载更早消息</button></p>
-            <ol id="messages"></ol>
+            <ol id="messages" class="message-list"></ol>
+            <ol id="outbox" class="message-list" aria-label="待发送的消息"></ol>
           </div>
           <p id="room-paused" hidden>你仍可查看曾经收到的消息和附件。</p>
           <form id="compose" hidden>
@@ -81,10 +83,10 @@
               <div id="emoji-menu" role="group" aria-label="表情" hidden></div>
               <label class="screen-reader" for="message">消息</label><textarea id="message" name="message" placeholder="写消息…" maxlength="2000" rows="1" enterkeyhint="send" title="Enter 发送，Shift+Enter 换行"></textarea>
               <label class="file-picker icon-button" title="添加附件">
-                <span class="screen-reader">添加附件</span><input name="attachment" type="file">
+                <span class="screen-reader">添加附件</span><input name="attachment" type="file" multiple>
                 <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m8 13 6.5-6.5a2.5 2.5 0 0 1 3.5 3.5l-8 8a4 4 0 0 1-5.7-5.7l8-8M8 13a1.5 1.5 0 0 0 2.1 2.1l5.4-5.4"/></svg>
               </label>
-              <span id="attachment-meta" class="attachment-meta" hidden><output id="attachment-name"></output><button id="clear-attachment" type="button" class="plain icon-button" aria-label="移除附件">×</button></span>
+              <ul id="attachment-list" aria-label="待发送的附件" hidden></ul>
             </div>
             <button type="submit" aria-label="发送" title="Enter 发送">
               <svg viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true">

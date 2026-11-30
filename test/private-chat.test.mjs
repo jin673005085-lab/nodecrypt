@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { ready, checkRoom, makeIdentity, makeChange, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from '../client/js/private-crypto.js';
-import { digest, encode, identityProof, loginProof, random, roomProof } from '../client/js/private-protocol.js';
+import { PrivateChat } from '../worker/private-chat.js';
+import { digest, encode, identityProof, tagChangeProof, loginProof, random, roomProof } from '../client/js/private-protocol.js';
 
 const fresh = () => encode(random());
 const origin = 'https://local.melody.test';
@@ -13,24 +13,21 @@ const setupCode = fresh();
 
 await ready;
 
-test('invite-only enrollment and encrypted history survive reconnect, device recovery and membership changes', { timeout: 20_000 }, async (t) => {
+test('registration picks an available suffix even when nearly all four-digit suffixes are reserved', () => {
+  const used = Array.from({ length: 9999 }, (_, i) => ({ tag: i + 1 }));
+  const onlyFree = 1234;
+  assert.equal(PrivateChat.prototype.allocateTag.call({ list: () => used.filter(row => row.tag !== onlyFree) }), onlyFree);
+  assert.throws(() => PrivateChat.prototype.allocateTag.call({ list: () => used }), { status: 503 });
+});
+
+test('invite-only enrollment and encrypted history survive profile edits, recovery and membership changes', { timeout: 20_000 }, async (t) => {
   const bundle = await build({
-    bundle: true, write: false, format: 'esm', external: ['node:*', 'cloudflare:workers'],
-    stdin: { resolveDir: process.cwd(), contents: `
-      import { DurableObject } from 'cloudflare:workers';
-      import { ChatRoom } from './worker/index.js';
-      export { default, PrivateChat } from './worker/index.js';
-      export class LegacyFixture extends DurableObject {
-        constructor(ctx, env) { super(ctx, env); this.room = new ChatRoom(ctx, env); }
-        fetch(request) { return this.room.fetch(request); }
-        seedProfile(hash) { return this.room.tagForHash(hash); }
-      }
-    ` },
+    entryPoints: ['worker/index.js'], bundle: true, write: false, format: 'esm', external: ['node:*', 'cloudflare:workers'],
   });
   const local = new Miniflare({
     modules: true, script: bundle.outputFiles[0].text,
     compatibilityDate: '2024-09-23', compatibilityFlags: ['nodejs_compat'],
-    durableObjects: { CHAT_ROOM: { className: 'LegacyFixture', useSQLite: true }, PRIVATE_CHAT: { className: 'PrivateChat', useSQLite: true } },
+    durableObjects: { CHAT_ROOM: { className: 'ChatRoom', useSQLite: true }, PRIVATE_CHAT: { className: 'PrivateChat', useSQLite: true } },
     bindings: { MELODY_SETUP_HASH: await digest(new TextEncoder().encode(setupCode)) },
   });
   t.after(() => local.dispose());
@@ -55,9 +52,14 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
     const info = { id: keys.id, name, box: keys.box };
     return { ...info, seed, keys, proof: keys.sign(identityProof(info)) };
   }
-  function register(user, code, setup, status, legacy) {
+  function register(user, code, setup, status, tag) {
     const { id, name, box, proof } = user;
-    return request('register', { id, name, box, proof, code, setup, legacy }, user, status);
+    return request('register', { id, name, box, proof, code, setup, tag }, user, status);
+  }
+  function edit(user, name, tag, currentTag) {
+    const info = { name, proof: user.keys.sign(identityProof({ ...user, name })) };
+    if (tag !== undefined) Object.assign(info, { tag, tagProof: user.keys.sign(tagChangeProof({ id: user.id, tag: currentTag }, tag)) });
+    return info;
   }
   const admin = person('Melody');
   assert.deepEqual(await request('status'), { setup: true });
@@ -66,12 +68,8 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   await request('rooms', undefined, null, 401);
   await register(admin, fresh(), true, 403);
 
-  // Seed one real v1 profile in the legacy namespace, using its unchanged allocator.
-  const legacy = 'ab'.repeat(32);
-  const old = await local.getDurableObjectNamespace('CHAT_ROOM');
-  const legacyRow = await old.get(old.idFromName('chat-room')).seedProfile(createHash('sha256').update(legacy).digest('hex'));
-  const profile = await register(admin, setupCode, true, 200, legacy);
-  assert.equal(profile.tag, legacyRow);
+  const profile = await register(admin, setupCode, true, 200);
+  assert.ok(profile.tag >= 1 && profile.tag <= 9999);
   assert.equal(profile.admin, 1);
   assert.deepEqual(await request('status'), { setup: false });
   await register(person('Another admin'), setupCode, true, 409);
@@ -89,9 +87,12 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   }));
   assert.deepEqual(attempts.sort(), [200, 403]);
   const member = candidates.find(user => user.cookie);
-  const outsider = person('Other person');
+  const memberProfile = await request('me', undefined, member);
+  const outsider = person('Melody');
   const { code } = await request('invites', { label: 'Outsider' }, admin);
-  await register(outsider, code, false, 200);
+  const outsiderProfile = await register(outsider, code, false, 200, 54_321);
+  assert.ok(outsiderProfile.tag >= 1 && outsiderProfile.tag <= 9999);
+  assert.equal(new Set([profile.tag, memberProfile.tag, outsiderProfile.tag]).size, 3);
   await request('invites', { label: 'Denied' }, member, 403);
 
   const gif = Buffer.from('47494638396101000100800000ff00000000ff21ff0b4e45545343415045322e30030100000021f90400320000002c000000000100010000020244010021f90400320000002c00000000010001000002024c01003b', 'hex');
@@ -183,6 +184,31 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   await send(await snapshot(), 'After rejoining');
   assert.deepEqual((await history(member)).map(msg => openMessage(room.id, member.keys, msg).text), ['While in the group', 'While offline', 'After rejoining']);
 
+  await request('me', edit(member, 'Melody'), null, 401);
+  await request('me', { ...edit(member, 'Melody'), proof: admin.proof }, member, 400);
+  await request('me', edit(member, 'Melody', 54_321, memberProfile.tag), member, 403);
+  const renamedMember = await request('me', edit(member, 'Melody'), member);
+  assert.equal(renamedMember.name, outsiderProfile.name);
+  assert.equal(renamedMember.tag, memberProfile.tag);
+  assert.equal(renamedMember.id, member.id);
+
+  const chosen = 54_321;
+  await request('me', edit(admin, 'New name', memberProfile.tag, profile.tag), admin, 409);
+  await request('me', { ...edit(admin, 'New name', chosen, profile.tag), tagProof: admin.proof }, admin, 400);
+  const updatedAdmin = await request('me', edit(admin, 'New name', chosen, profile.tag), admin);
+  assert.equal(updatedAdmin.name, 'New name');
+  assert.equal(updatedAdmin.tag, chosen);
+  assert.equal(updatedAdmin.box, profile.box);
+  await request('me', edit(admin, 'New name', profile.tag, profile.tag), admin, 400);
+  assert.equal((await request('me', edit(admin, 'New name', profile.tag, chosen), admin)).tag, profile.tag);
+  await request('me', edit(admin, 'New name', chosen, profile.tag), admin);
+  assert.equal((await snapshot(member)).members.find(({ id }) => id === member.id).name, 'Melody');
+  const renamedHistory = (await history(member))[0];
+  assert.equal(renamedHistory.sender, admin.id);
+  assert.equal(renamedHistory.name, 'New name');
+  assert.equal(renamedHistory.tag, chosen);
+  assert.equal(openMessage(room.id, member.keys, renamedHistory).text, 'While in the group');
+
   const deviceCode = fresh();
   const pair = await pairId(deviceCode);
   await request('pair', { id: pair, payload: wrapRecovery(deviceCode, pair, member.seed) }, member);
@@ -193,7 +219,9 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   const { challenge } = await request('challenge', { id: otherDevice.id });
   const login = { id: otherDevice.id, challenge, proof: otherDevice.keys.sign(loginProof(origin, challenge)) };
   const recovered = await request('login', login, otherDevice);
-  assert.equal(recovered.tag, (await request('me', undefined, member)).tag);
+  assert.equal(recovered.name, 'Melody');
+  assert.equal(recovered.tag, memberProfile.tag);
+  assert.equal(recovered.id, member.id);
   await request('login', login, null, 401);
   assert.deepEqual(await openAttachment(room.id, otherDevice.keys, message, await request(attachmentPath, undefined, otherDevice, 200, true)), bytes);
   const keyBefore = openMessage(room.id, otherDevice.keys, (await history(otherDevice))[0]);

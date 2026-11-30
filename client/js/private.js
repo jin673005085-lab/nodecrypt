@@ -1,6 +1,9 @@
 import fallbackAvatar from '../assets/favicon.svg';
+import '../css/private-media.css';
+import { clipboardFiles } from './private-clipboard.js';
+import { createMediaPreview } from './private-media.js';
 import { displayUsername, getProfile } from './profile.js';
-import { MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, encode, isId, loginProof, identityProof, random, roomProof } from './private-protocol.js';
+import { MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_TAG, encode, isId, loginProof, identityProof, tagChangeProof, random, roomProof } from './private-protocol.js';
 import { ready, makeIdentity, verifiedPerson, makeChange, checkRoom, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from './private-crypto.js';
 import { THEMES } from './util.theme.js';
 
@@ -15,8 +18,13 @@ const roomLabel = (room) => room.peer_name ? displayUsername(room.peer_name, roo
 const date = (stamp) => new Date(stamp).toLocaleString('zh-CN', { hour12: false, dateStyle: 'medium', timeStyle: 'short' });
 const roomPath = (id) => `rooms/${id}`;
 let account, identity, active, enrollment, legacy, ws;
-let refreshWork, refreshAgain, avatarsPending, retryTimer, retryDelay = 1000;
+let refreshWork, refreshAgain, directoryPending, retryTimer, retryDelay = 1000;
 let avatars = new Map();
+const profiles = new Map();
+const outboxes = new Map();
+const timeline = $('timeline');
+const nearBottom = () => timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+const scrollToLatest = () => { timeline.scrollTop = timeline.scrollHeight; };
 let rooms = [];
 let composing = false;
 const editor = $('message');
@@ -141,6 +149,27 @@ function checkPerson(person) {
   return person;
 }
 
+function paintMyProfile() {
+  $('account-button').setAttribute('aria-label', `打开账户菜单：${nameOf(account)}`);
+  $('account-button').title = nameOf(account);
+  $('menu-name').textContent = nameOf(account);
+}
+
+function updateProfile(profile) {
+  checkPerson(profile);
+  if (profile.id === account.id && profile.box !== identity.box) throw new Error('恢复密钥和账户不匹配');
+  profiles.set(profile.id, profile);
+  if (profile.id === account.id) {
+    account = { ...account, ...profile };
+    paintMyProfile();
+  }
+}
+
+function paintSender(label) {
+  const profile = profiles.get(label.dataset.sender);
+  if (profile) label.textContent = nameOf(profile);
+}
+
 function enter(profile, keys, seed) {
   if (profile.id !== keys.id || profile.box !== keys.box) throw new Error('恢复密钥和账户不匹配');
   checkPerson(profile);
@@ -154,10 +183,8 @@ function enter(profile, keys, seed) {
   applyWallpaper(currentWallpaper());
   $('workspace').hidden = false;
   $('account-button').replaceChildren(avatar(account.id));
-  $('account-button').setAttribute('aria-label', `打开账户菜单：${nameOf(account)}`);
-  $('account-button').title = nameOf(account);
   $('menu-avatar').replaceChildren(avatar(account.id));
-  $('menu-name').textContent = nameOf(account);
+  paintMyProfile();
   renderRooms();
   $('invites-button').hidden = !account.admin;
   tell();
@@ -179,23 +206,23 @@ for (const node of document.querySelectorAll('[data-copy]')) {
   node.addEventListener('click', () => run(node, () => copy($(node.dataset.copy))));
 }
 onForm($('register'), () => {
-  const { nickname, code, legacy: useLegacy } = $('register').elements;
+  const { nickname, code } = $('register').elements;
   const name = nickname.value.trim();
   const credential = code.value.trim();
   if (!name || /[\p{C}]/u.test(name) || !isId(credential)) throw new Error('请填写昵称和完整的邀请码或管理员开通码');
   const seed = localStorage.getItem(pendingKey) || encode(random());
-  enrollment = { name, code: credential, setup: $('register').dataset.setup === 'true', legacy: useLegacy.checked ? legacy?.token : undefined, seed };
+  enrollment = { name, code: credential, setup: $('register').dataset.setup === 'true', seed };
   $('backup').reset();
   $('new-seed').value = seed;
   showAuth('backup');
 });
 $('edit-register').addEventListener('click', () => showAuth('register'));
 onForm($('backup'), async () => {
-  const { name, code, setup, legacy, seed } = enrollment;
+  const { name, code, setup, seed } = enrollment;
   const keys = makeIdentity(seed);
   const profile = { id: keys.id, box: keys.box, name };
   localStorage.setItem(pendingKey, seed);
-  const enrolled = await api('register', { ...profile, code, setup, legacy, proof: keys.sign(identityProof(profile)) });
+  const enrolled = await api('register', { ...profile, code, setup, proof: keys.sign(identityProof(profile)) });
   enter(enrolled, keys, seed);
 });
 onForm($('login'), () => loginWith($('login').elements.seed.value.trim()));
@@ -246,7 +273,7 @@ function formFor(controls, label, onSubmit) {
 
 function showAccount() {
   const [label, fingerprint] = field('身份公钥', { value: account.id, readOnly: true });
-  panel('我的账户', avatar(account.id), el('p', nameOf(account)), button('更换头像', showAvatar),
+  panel('我的账户', avatar(account.id), el('p', nameOf(account)), button('编辑个人资料', showProfile), button('更换头像', showAvatar),
     label, button('复制身份公钥', () => copy(fingerprint)),
     button('查看恢复密钥', () => {
       const [label, seed] = field('恢复密钥', { value: localStorage.getItem(seedKey), readOnly: true });
@@ -258,6 +285,32 @@ function showAccount() {
       localStorage.removeItem(seedKey);
       location.reload();
     }, 'plain danger'));
+}
+
+function showProfile() {
+  const initial = account;
+  const initialTag = String(initial.tag).padStart(4, '0');
+  const [nameLabel, nickname] = field('昵称', { value: initial.name, maxLength: 24, required: true });
+  const [tagLabel, suffix] = field('身份后缀（#）', {
+    value: initialTag, inputMode: 'numeric', readOnly: !initial.admin,
+  });
+  const hint = el('p', account.admin ? '请输入 1 至 8 位数字。改名或换后缀后，聊天记录仍保留。' : '昵称可以重名，身份后缀独一无二。');
+  panel('编辑个人资料', formFor([nameLabel, tagLabel, hint], '保存', async () => {
+    const name = nickname.value.trim();
+    if (!name || /[\p{C}]/u.test(name)) throw new Error('请填写有效的昵称');
+    const data = { name, proof: identity.sign(identityProof({ ...account, name })) };
+    if (initial.admin && suffix.value !== initialTag) {
+      const value = suffix.value.trim();
+      if (!/^[0-9]{1,8}$/.test(value) || Number(value) < 1 || Number(value) > MAX_TAG) throw new Error('身份后缀须为 1 至 8 位正整数');
+      data.tag = Number(value);
+      data.tagProof = identity.sign(tagChangeProof(initial, data.tag));
+    }
+    updateProfile(await api('me', data));
+    showAccount();
+    tell('个人资料已保存');
+    void refresh(true);
+  }), button('返回我的账户', showAccount));
+  nickname.focus();
 }
 
 function showAvatar() {
@@ -486,6 +539,7 @@ function closeDeletedRoom(view) {
   rooms = rooms.filter(room => room.id !== view.id);
   if ($('panel').dataset.room === view.id) $('panel').close();
   openRoom(null);
+  outboxes.delete(view.id);
   $('rooms-search').focus();
   tell('此群聊已删除', false, 'notice');
 }
@@ -522,13 +576,28 @@ function setMembers(open) {
 
 function openRoom(id) {
   if (active?.id === id) return;
-  active = id ? { id, first: 0, last: 0, loaded: false } : null;
+  if (active) {
+    for (const dispose of active.previews) dispose();
+    active.outbox.draft = editor.value;
+    active.outbox.files = stagedFiles;
+  }
+  let outbox = outboxes.get(id);
+  if (id && !outbox) {
+    outbox = { entries: new Map(), draft: '', files: [], work: Promise.resolve() };
+    outboxes.set(id, outbox);
+  }
+  active = id ? { id, first: 0, last: 0, loaded: false, follow: true, previews: [], outbox } : null;
   $('workspace').classList.toggle('has-room', Boolean(id));
   $('room-view').hidden = !id;
   $('empty-room').hidden = Boolean(id);
   $('messages').replaceChildren();
+  $('outbox').replaceChildren();
+  for (const entry of outbox?.entries.values() ?? []) paintPending(id, entry);
   $('older').hidden = true;
-  $('compose').reset();
+  composer.reset();
+  editor.value = outbox?.draft ?? '';
+  stagedFiles = outbox?.files ?? [];
+  showAttachments();
   setEmojiMenu(false);
   $('compose').hidden = true;
   $('members-button').hidden = true;
@@ -543,9 +612,13 @@ function openRoom(id) {
   }
 }
 
-async function saveAttachment(room, message, name) {
+async function readAttachment(room, message) {
   const bytes = await api(`${roomPath(room)}/file/${message.id}`, undefined, true);
-  const plain = await openAttachment(room, identity, message, bytes);
+  return openAttachment(room, identity, message, bytes);
+}
+
+async function saveAttachment(room, message, name) {
+  const plain = await readAttachment(room, message);
   const url = URL.createObjectURL(new Blob([plain], { type: 'application/octet-stream' }));
   const link = el('a');
   link.href = url;
@@ -554,16 +627,41 @@ async function saveAttachment(room, message, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-function bubble(room, message) {
-  const item = el('li', '', message.sender === account.id ? 'bubble self' : 'bubble');
+function messageHeader(person, created) {
+  const header = el('header');
+  const label = el('strong', nameOf(person));
+  label.dataset.sender = person.id;
+  paintSender(label);
+  header.append(avatar(person.id), label, el('time', date(created)));
+  return header;
+}
+
+function bubble(view, message, animate) {
+  const self = message.sender === account.id;
+  const item = el('li', '', self ? 'bubble self' : 'bubble');
+  const pending = self && view.outbox.entries.get(message.id);
   try {
-    checkPerson({ ...message, id: message.sender });
-    const contents = openMessage(room, identity, message);
-    const meta = el('header');
-    meta.append(avatar(message.sender), el('strong', displayUsername(message.name, message.tag)), el('time', date(message.created)));
-    item.append(meta);
+    const contents = openMessage(view.id, identity, message);
+    pin(`melody:identity:${message.tag}`, message.sender);
+    item.append(messageHeader({ ...message, id: message.sender }, message.created));
     if (contents.text) item.append(el('p', contents.text));
-    if (message.file) item.append(button(`下载 ${contents.attachment.name}`, () => saveAttachment(room, message, contents.attachment.name)));
+    if (message.file) {
+      const preview = createMediaPreview(contents.attachment, () => readAttachment(view.id, message));
+      if (preview) {
+        item.append(preview.node);
+        view.previews.push(preview.dispose);
+      }
+      item.append(button(`下载 ${contents.attachment.name}`, () => saveAttachment(view.id, message, contents.attachment.name)));
+    }
+    if (pending) {
+      view.outbox.entries.delete(pending.id);
+      const optimistic = pendingNode(pending.id);
+      if (optimistic) {
+        delete optimistic.dataset.pending;
+        optimistic.replaceChildren(...item.childNodes);
+        return optimistic;
+      }
+    } else if (animate) item.classList.add('bubble-new');
   } catch (error) { item.append(el('p', `消息无法验证或解密 · ${error.message}`)); }
   return item;
 }
@@ -572,42 +670,89 @@ async function getHistory(view, before = false) {
   const cursor = before ? `?before=${view.first}` : view.loaded ? `?after=${view.last}` : '';
   const page = await api(`${roomPath(view.id)}/messages${cursor}`);
   if (active !== view) return false;
-  const scroll = $('timeline');
-  const oldHeight = scroll.scrollHeight;
-  const atBottom = oldHeight - scroll.scrollTop - scroll.clientHeight < 80;
-  const messages = page.messages;
-  const nodes = messages.map(message => bubble(view.id, message));
-  if (before) {
-    $('messages').prepend(...nodes);
-    scroll.scrollTop += scroll.scrollHeight - oldHeight;
-  } else {
-    $('messages').append(...nodes);
-    if (!view.loaded || atBottom) scroll.scrollTop = scroll.scrollHeight;
-    view.last = messages.at(-1)?.seq ?? view.last;
+  const list = $('messages');
+  const anchor = before && list.firstElementChild;
+  const top = anchor && anchor.getBoundingClientRect().top;
+  const follow = nearBottom();
+  const nodes = page.messages.map(message => bubble(view, message, !before && view.loaded));
+  if (before) list.prepend(...nodes);
+  else {
+    list.append(...nodes);
+    view.last = page.messages.at(-1)?.seq ?? view.last;
   }
-  if (before || !view.loaded || !view.first) view.first = messages[0]?.seq ?? view.first;
+  if (before || !view.first) view.first = page.messages[0]?.seq ?? view.first;
   if (before || !view.loaded) $('older').hidden = !page.more;
+  for (const entry of view.outbox.entries.values()) {
+    if (entry.seq && entry.seq < view.first) removePending(view.id, view.outbox, entry);
+  }
+  if (anchor) timeline.scrollTop += anchor.getBoundingClientRect().top - top;
+  else if (!view.loaded || follow) scrollToLatest();
   const catchUp = !before && view.loaded && page.more;
   view.loaded = true;
   return catchUp;
 }
 
-function refresh(syncAvatars = false) {
+function syncHistory(view) {
+  view.historyAgain = true;
+  return view.historyWork ??= (async () => {
+    while (view.historyAgain && active === view) {
+      view.historyAgain = false;
+      if (await getHistory(view)) view.historyAgain = true;
+    }
+  })().finally(() => { view.historyWork = null; });
+}
+
+function noteActivity(id, seq) {
+  const room = rooms.find(room => room.id === id);
+  if (!room || !Number.isSafeInteger(seq)) return false;
+  if (seq > (room.last ?? 0)) {
+    room.last = seq;
+    rooms.sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+    renderRooms();
+  }
+  return true;
+}
+
+function syncNewMessages(id, seq) {
+  if (!noteActivity(id, seq)) { void refresh(); return; }
+  const view = active;
+  if (view?.id === id && view.roomReady && seq > view.last) {
+    void syncHistory(view).catch(error => {
+      if (error.status === 404 || error.status === 401) void refresh();
+      else tell(error.message, true, 'notice');
+    });
+  }
+}
+
+timeline.addEventListener('scroll', () => { if (active) active.follow = nearBottom(); });
+const timelineSize = new ResizeObserver(() => { if (active?.follow) scrollToLatest(); });
+timelineSize.observe($('messages'));
+timelineSize.observe($('outbox'));
+
+function refresh(syncDirectory = false) {
   if (!account) return;
   refreshAgain = true;
-  avatarsPending ||= syncAvatars;
+  directoryPending ||= syncDirectory;
   if (refreshWork) return refreshWork;
   refreshWork = (async () => {
     while (refreshAgain) {
       refreshAgain = false;
       const view = active;
-      const loadingAvatars = avatarsPending ? api('avatars').catch(() => null) : null;
-      avatarsPending = false;
+      const loadingAvatars = directoryPending ? api('avatars').catch(() => null) : null;
+      const loadingProfiles = directoryPending ? api('people').catch(() => null) : null;
+      directoryPending = false;
       rooms = await api('rooms');
       const directory = await loadingAvatars;
       if (Array.isArray(directory)) {
         avatars = new Map(directory.filter(({ account, revision }) => isId(account) && isId(revision)).map(({ account, revision }) => [account, revision]));
         document.querySelectorAll('img[data-avatar]').forEach(paintAvatar);
+      }
+      const people = await loadingProfiles;
+      if (Array.isArray(people)) {
+        for (const person of people) {
+          try { updateProfile(person); } catch { /* Keep only verified display names. */ }
+        }
+        document.querySelectorAll('[data-sender]').forEach(paintSender);
       }
       renderRooms();
       if (!view || view !== active) continue;
@@ -622,20 +767,22 @@ function refresh(syncAvatars = false) {
         $('room-name').textContent = peer ? nameOf(peer) : room.name;
         $('room-info').textContent = room.active ? room.kind === 'group' ? `${room.members.length} 位成员` : '私聊' : '已退出';
         const hideMembers = !room.active || room.kind !== 'group';
+        const roster = JSON.stringify(room.members.map(person => [person.id, person.name, person.tag]));
         $('members-button').hidden = hideMembers;
         if (hideMembers) setMembers(false);
-        else if (view.rosterVersion !== room.version) {
+        else if (view.roster !== roster) {
           $('member-list').replaceChildren(...room.members.map(person => {
             const item = el('li');
             item.append(avatar(person.id), el('span', nameOf(person)));
             return item;
           }));
-            view.rosterVersion = room.version;
+            view.roster = roster;
         }
         const writable = room.active && (room.kind !== 'direct' || room.members.length === 2);
         $('compose').hidden = !writable;
         $('room-paused').hidden = writable;
-        while (await getHistory(view)) { /* Read up to the current message cursor. */ }
+        view.roomReady = true;
+        await syncHistory(view);
       } catch (error) {
         if (error.status !== 404) throw error;
         closeDeletedRoom(view);
@@ -658,7 +805,11 @@ function connect() {
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(url);
   ws.addEventListener('open', () => { retryDelay = 1000; void refresh(true); });
-  ws.addEventListener('message', (event) => { void refresh(JSON.parse(event.data).avatar === true); });
+  ws.addEventListener('message', event => {
+    const update = JSON.parse(event.data);
+    if (update.seq) syncNewMessages(update.room, update.seq);
+    else void refresh(update.avatar === true || update.profile === true);
+  });
   ws.addEventListener('close', () => {
     retryTimer = setTimeout(connect, retryDelay);
     retryDelay = Math.min(retryDelay * 2, 30_000);
@@ -667,6 +818,7 @@ function connect() {
 
 const composer = $('compose');
 const attachmentInput = composer.elements.attachment;
+let stagedFiles = [];
 const emojiButton = $('emoji-button');
 const emojiMenu = $('emoji-menu');
 
@@ -721,42 +873,126 @@ editor.addEventListener('keydown', event => {
   if (!event.repeat) composer.requestSubmit();
 });
 
-function showAttachment() {
-  const file = attachmentInput.files[0];
-  $('attachment-name').textContent = file?.name ?? '';
-  $('attachment-meta').hidden = !file;
+function showAttachments() {
+  const list = $('attachment-list');
+  list.replaceChildren(...stagedFiles.map(file => {
+    const chip = el('li');
+    const name = el('span', file.name);
+    name.title = file.name;
+    const remove = button('×', () => {
+      stagedFiles = stagedFiles.filter(staged => staged !== file);
+      showAttachments();
+      editor.focus();
+    }, 'plain icon-button');
+    remove.setAttribute('aria-label', `移除 ${file.name}`);
+    chip.append(name, remove);
+    return chip;
+  }));
+  list.hidden = !stagedFiles.length;
 }
-attachmentInput.addEventListener('change', showAttachment);
-composer.addEventListener('reset', () => queueMicrotask(showAttachment));
-$('clear-attachment').addEventListener('click', () => {
+
+function stageFiles(files) {
+  const tooLarge = [];
+  for (const file of files) {
+    if (file.size > MAX_FILE) tooLarge.push(file.name);
+    else stagedFiles.push(file);
+  }
+  showAttachments();
+  if (tooLarge.length) tell(`单个附件最大 8 MiB，无法添加 ${tooLarge.join('、')}`, true, 'notice');
+}
+
+attachmentInput.addEventListener('change', () => {
+  if (!attachmentInput.files.length) return;
+  tell('', false, 'notice');
+  stageFiles(attachmentInput.files);
   attachmentInput.value = '';
-  showAttachment();
-  editor.focus();
+});
+editor.addEventListener('paste', event => {
+  const files = clipboardFiles(event.clipboardData);
+  if (!files.length) return;
+  if (!event.clipboardData.types.includes('text/plain')) event.preventDefault();
+  tell('', false, 'notice');
+  stageFiles(files);
 });
 
-onForm(composer, async () => {
+const pendingNode = (id) => $('outbox').querySelector(`[data-pending="${id}"]`);
+
+function removePending(id, outbox, entry) {
+  outbox.entries.delete(entry.id);
+  if (active?.id === id) pendingNode(entry.id)?.remove();
+}
+
+function paintPending(id, entry, animate = false) {
+  if (active?.id !== id) return;
+  const item = el('li', '', animate ? 'bubble self bubble-new' : 'bubble self');
+  item.dataset.pending = entry.id;
+  item.append(messageHeader(account, entry.created));
+  if (entry.text) item.append(el('p', entry.text));
+  if (entry.fileName) item.append(el('p', entry.fileName));
+  const status = el('p', entry.error ? `发送失败 · ${entry.error}` : entry.seq ? '已发送' : '发送中…', 'send-status');
+  status.setAttribute('role', 'status');
+  item.append(status);
+  if (entry.error) {
+    const { outbox } = active;
+    item.append(button('重试', () => {
+      entry.error = '';
+      paintPending(id, entry);
+      queueSend(id, outbox, entry);
+    }), button('移除', () => removePending(id, outbox, entry)));
+  }
+  const previous = pendingNode(entry.id);
+  if (previous) previous.replaceWith(item);
+  else $('outbox').append(item);
+}
+
+function queueSend(id, outbox, entry) {
+  outbox.work = outbox.work.then(async () => {
+    if (!outbox.entries.has(entry.id)) return;
+    try {
+      if (!entry.body) {
+        const room = await getRoom(id);
+        if (!room.active) throw new Error('你已退出群聊');
+        entry.body = await encryptMessage(room, identity, entry.text, entry.file, entry.id);
+      }
+      const { seq } = await api(`${roomPath(id)}/messages`, entry.body);
+      entry.seq = seq;
+      entry.body = entry.file = null;
+      if (outbox.entries.has(entry.id) && active?.id === id && seq < active.first) removePending(id, outbox, entry);
+      if (active?.id === id && outbox.entries.has(entry.id)) {
+        const status = pendingNode(entry.id)?.querySelector('.send-status');
+        if (status) status.textContent = '已发送';
+      }
+      syncNewMessages(id, seq);
+    } catch (error) {
+      if (error.status === 409 && error.message === '成员已变更，请重新发送') entry.body = null;
+      if (outbox.entries.has(entry.id)) {
+        entry.error = error.message || '请重试';
+        paintPending(id, entry);
+      }
+    }
+  });
+}
+
+composer.addEventListener('submit', event => {
+  event.preventDefault();
   const view = active;
-  if (!view) return;
-  const { message, attachment } = $('compose').elements;
-  const messageText = message.value.trim();
-  const file = attachment.files[0] ?? null;
-  if (!messageText && !file) return;
-  if (file && file.size > MAX_FILE) throw new Error('单个附件最大 8 MiB');
-  let pending = view.pending;
-  if (!pending || pending.messageText !== messageText || pending.file !== file) {
-    const room = await getRoom(view.id);
-    if (!room.active) throw new Error('你已退出群聊');
-    pending = { messageText, file, body: await encryptMessage(room, identity, messageText, file) };
-    view.pending = pending;
+  const text = editor.value.trim();
+  if (!view || composer.hidden || (!text && !stagedFiles.length)) return;
+  const { id, outbox } = view;
+  tell('', false, 'notice');
+  const files = stagedFiles.length ? stagedFiles : [null];
+  for (const [index, file] of files.entries()) {
+    const entry = { id: crypto.randomUUID(), text: index === 0 ? text : '', file, fileName: file?.name, created: Date.now() };
+    outbox.entries.set(entry.id, entry);
+    paintPending(id, entry, true);
+    queueSend(id, outbox, entry);
   }
-  try { await api(`${roomPath(view.id)}/messages`, pending.body); }
-  catch (error) {
-    if (error.status >= 400 && error.status < 500) view.pending = null;
-    throw error;
-  }
-  view.pending = null;
-  if (active === view && message.value.trim() === messageText && (attachment.files[0] ?? null) === file) $('compose').reset();
-  void refresh();
+  composer.reset();
+  stagedFiles = [];
+  showAttachments();
+  view.follow = true;
+  scrollToLatest();
+  editor.focus();
 });
 $('older').addEventListener('click', () => run($('older'), () => active && getHistory(active, true)));
 $('rooms-search').addEventListener('input', renderRooms);
@@ -814,10 +1050,6 @@ window.addEventListener('hashchange', () => {
 
 async function start() {
   try { legacy = getProfile(); } catch { /* Leave the legacy profile in place. */ }
-  if (legacy) {
-    $('legacy-profile').hidden = false;
-    $('legacy-profile').querySelector('span').textContent = `沿用已保存的旧版编号 ${nameOf(legacy)}`;
-  }
   await ready;
   const status = await api('status');
   enrollmentMode(status.setup && !invite);

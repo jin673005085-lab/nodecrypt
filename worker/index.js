@@ -40,6 +40,7 @@ async function page(env, url, path, legacy = false) {
     "default-src 'self'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
     legacy ? "script-src 'self'" : "script-src 'self' 'wasm-unsafe-eval'",
     legacy ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'", "img-src 'self' data: blob:",
+    ...(legacy ? [] : ["media-src 'self' blob:"]),
     `connect-src 'self' ${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}${legacy ? ' https://cdn.jsdelivr.net' : ''}`,
   ].join('; '));
   return response;

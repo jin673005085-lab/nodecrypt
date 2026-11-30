@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, isObject, getTime } from './utils.js';
 
 export default {
@@ -155,7 +156,8 @@ export class ChatRoom {  constructor(state, env) {
       logEvent('sending-public-key', clientId, 'debug');
       this.sendMessage(connection, JSON.stringify({
         type: 'server-key',
-        key: this.keyPair.rsaPublic
+        key: this.keyPair.rsaPublic,
+        profileTags: true
       }));
     } catch (error) {
       logEvent('sending-public-key', error, 'error');
@@ -244,32 +246,13 @@ export class ChatRoom {  constructor(state, env) {
     connection.addEventListener('close', async (event) => {
       logEvent('close', [clientId, event], 'debug');
 
-      const channel = this.clients[clientId].channel;
-
+      const channel = this.clients[clientId]?.channel;
       if (channel && this.channels[channel]) {
-        this.channels[channel].splice(this.channels[channel].indexOf(clientId), 1);
-
-        if (this.channels[channel].length === 0) {
-          delete(this.channels[channel]);
-        } else {
-          try {
-            const members = this.channels[channel];
-
-            for (const member of members) {
-              const client = this.clients[member];              if (this.isClientInChannel(client, channel)) {
-                this.sendMessage(client.connection, encryptMessage({
-                  a: 'l',
-                  p: members.filter((value) => {
-                    return (value !== member ? true : false);
-                  })
-                }, client.shared));
-              }
-            }
-
-          } catch (error) {
-            logEvent('close-list', [clientId, error], 'error');
-          }
-        }
+        const members = this.channels[channel];
+        const index = members.indexOf(clientId);
+        if (index >= 0) members.splice(index, 1);
+        if (members.length === 0) delete this.channels[channel];
+        else this.broadcastMemberList(channel);
       }
 
       if (this.clients[clientId]) {
@@ -284,7 +267,7 @@ export class ChatRoom {  constructor(state, env) {
     try {
       decrypted = decryptMessage(message, this.clients[clientId].shared);
 
-      logEvent('message-decrypted', [clientId, decrypted], 'debug');
+      if (decrypted?.a !== 'j') logEvent('message-decrypted', [clientId, decrypted], 'debug');
 
       if (!isObject(decrypted) || !isString(decrypted.a)) {
         return;
@@ -306,16 +289,31 @@ export class ChatRoom {  constructor(state, env) {
       decrypted = null;
     }
   }
+  profileTag(token) {
+    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) {
+      throw new Error('Invalid profile credential');
+    }
+    const hash = createHash('sha256').update(token).digest('hex');
+    const sql = this.state.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS profiles (tag INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE)');
+    return this.state.storage.transactionSync(() => {
+      sql.exec('INSERT INTO profiles (token_hash) VALUES (?) ON CONFLICT (token_hash) DO NOTHING', hash);
+      return sql.exec('SELECT tag FROM profiles WHERE token_hash = ?', hash).one().tag;
+    });
+  }
+
   // Handle channel join requests
   handleJoinChannel(clientId, decrypted) {
-    if (!isString(decrypted.p) || this.clients[clientId].channel) {
+    const client = this.clients[clientId];
+    if (typeof decrypted.p !== 'string' || !/^[0-9a-f]{64}$/.test(decrypted.p) || client.channel) {
       return;
     }
 
     try {
       const channel = decrypted.p;
 
-      this.clients[clientId].channel = channel;
+      if (decrypted.token !== undefined) client.tag = this.profileTag(decrypted.token);
+      client.channel = channel;
 
       if (!this.channels[channel]) {
         this.channels[channel] = [clientId];
@@ -327,6 +325,7 @@ export class ChatRoom {  constructor(state, env) {
 
     } catch (error) {
       logEvent('message-join', [clientId, error], 'error');
+      this.closeConnection(client.connection);
     }
   }
   // Handle client messages
@@ -343,7 +342,8 @@ export class ChatRoom {  constructor(state, env) {
         const messageObj = {
           a: 'c',
           p: decrypted.p,
-          c: clientId
+          c: clientId,
+          tag: this.clients[clientId].tag
         };
 
         const encrypted = encryptMessage(messageObj, targetClient.shared);
@@ -375,7 +375,8 @@ export class ChatRoom {  constructor(state, env) {
         const messageObj = {
           a: 'c',
           p: decrypted.p[member],
-          c: clientId
+          c: clientId,
+          tag: this.clients[clientId].tag
         };        const encrypted = encryptMessage(messageObj, targetClient.shared);
         this.sendMessage(targetClient.connection, encrypted);
 
@@ -397,6 +398,7 @@ export class ChatRoom {  constructor(state, env) {
         if (this.isClientInChannel(client, channel)) {
           const messageObj = {
             a: 'l',
+            tag: client.tag,
             p: members.filter((value) => {
               return (value !== member ? true : false);
             })

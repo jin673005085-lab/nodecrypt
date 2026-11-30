@@ -186,7 +186,37 @@ body {
 .login-container form {
 	display: flex;
 	flex-direction: column;
-	gap: 18px;
+	gap: 12px;
+}
+
+.saved-rooms:not([hidden]) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	text-align: left;
+}
+
+.saved-rooms label {
+	font-size: 0.9rem;
+}
+
+.saved-rooms select {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 8px;
+	font: inherit;
+	border: 1px solid #e5e5e5;
+	border-radius: 8px;
+}
+
+.login-status {
+	margin: 0;
+	font-size: 0.875rem;
+	color: #b42318;
+}
+
+.login-status:empty {
+	display: none;
 }
 
 .input-group {
@@ -289,7 +319,7 @@ body {
 .login-modal-card form {
 	display: flex;
 	flex-direction: column;
-	gap: 18px;
+	gap: 12px;
 }
 
 .login-modal-close {

@@ -41,7 +41,7 @@ NodeCrypt is a truly end-to-end encrypted chat system that implements a complete
 
 ### Core Principles
 - **Server Blind Relay**: The server can never decrypt message content, only responsible for encrypted data relay
-- **No Database Storage**: The system does not use any persistent storage; all data exists only temporarily in memory
+- **Saved rooms and identity.** The browser remembers joined rooms, the nickname, and a profile credential for this site. Re-enter room passwords when rejoining. The Cloudflare Worker stores a hash of the profile credential with its unique number, displayed as a suffix such as `#0001`. Chat history lives only in the active session.
 - **End-to-End Encryption**: Messages are encrypted from sender to receiver throughout the entire process; no intermediary can decrypt them
 - **Forward Secrecy**: Even if keys are compromised, historical messages cannot be decrypted because there are no historical messages at all
 - **Anonymous Communication**: Users do not need to register real identities; supports temporary anonymous chat

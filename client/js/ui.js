@@ -8,6 +8,7 @@ import {
 	roomsData,
 	activeRoomIndex,
 	togglePrivateChat,
+	joinRoom,
 	exitRoom
 } from './room.js';
 import {
@@ -25,6 +26,7 @@ import {
 import {
 	updateChatInputStyle
 } from './chat.js';
+import { displayUsername, getProfile, getOrCreateProfile, getSavedRooms, isNickname } from './profile.js';
 
 // Utility functions for security and error handling
 // 安全和错误处理工具函数
@@ -389,7 +391,7 @@ export function setupMoreBtnMenu() {
 
 // Prevent space and special character input
 // 禁止输入空格和特殊字符
-export function preventSpaceInput(input) {
+function preventSpaceInput(input) {
 	if (!input) return;
 	input.addEventListener('keydown', function(e) {
 		if (e.key === ' ' || (/[\u0000-\u007f]/.test(e.key) && /[\p{P}\p{S}]/u.test(e.key) && e.key !== "'")) {
@@ -406,64 +408,52 @@ export function preventSpaceInput(input) {
 // Login form submit handler
 // 登录表单提交处理函数
 export function loginFormHandler(modal) {
-	return function(e) {
+	return async function(e) {
 		e.preventDefault();
-		let userName, roomName, password, btn, roomInput, warnTip;
-		if (modal) {
-			userName = document.getElementById('userName-modal').value.trim();
-			roomName = document.getElementById('roomName-modal').value.trim();
-			password = document.getElementById('password-modal').value.trim();
-			btn = modal.querySelector('.login-btn');
-			roomInput = document.getElementById('roomName-modal')
-		} else {
-			userName = document.getElementById('userName').value.trim();
-			roomName = document.getElementById('roomName').value.trim();
-			password = document.getElementById('password').value.trim();
-			btn = document.querySelector('#login-form .login-btn');
-			roomInput = document.getElementById('roomName')
+		const form = e.currentTarget;
+		const userInput = form.querySelector('[id^="userName"]');
+		const roomInput = form.querySelector('[id^="roomName"]');
+		const roomName = roomInput.value.trim();
+		const password = form.querySelector('[type="password"]').value.trim();
+		const btn = form.querySelector('.login-btn');
+		const status = form.querySelector('.login-status');
+		if (btn.disabled) return;
+		status.textContent = '';
+		if (roomsData.some(room => room.roomName.toLowerCase() === roomName.toLowerCase())) {
+			status.textContent = t('ui.node_exists', 'Room already exists');
+			roomInput.focus();
+			return;
 		}
-		const exists = roomsData.some(rd => rd.roomName && rd.roomName.toLowerCase() === roomName.toLowerCase());
-		if (roomInput) {
-			roomInput.style.border = '';
-			roomInput.style.background = '';
-			if (roomInput._warnTip) {
-				roomInput.parentNode.removeChild(roomInput._warnTip);
-				roomInput._warnTip = null
-			}
+		if (!userInput.readOnly && !isNickname(userInput.value.trim())) {
+			status.textContent = t('ui.invalid_nickname', 'Enter a nickname using letters or numbers.');
+			userInput.focus();
+			return;
 		}
-		if (exists) {
-			if (roomInput) {
-				roomInput.style.border = '1.5px solid #e74c3c';
-				roomInput.style.background = '#fff6f6';
-				warnTip = document.createElement('div');
-				warnTip.style.color = '#e74c3c';
-				warnTip.style.fontSize = '13px';
-				warnTip.style.marginTop = '4px';
-				warnTip.textContent = t('ui.node_exists', 'Room already exists');
-				roomInput.parentNode.appendChild(warnTip);
-				roomInput._warnTip = warnTip;
-				roomInput.focus()
-			}			if (btn) {
-				btn.disabled = false;
-				btn.innerText = t('ui.enter', 'ENTER')
-			}
-			return
-		}		if (btn) {
-			btn.disabled = true;
-			btn.innerText = t('ui.connecting', 'Connecting...')
+		btn.disabled = true;
+		btn.textContent = t('ui.connecting', 'Connecting...');
+		const showError = message => {
+			status.textContent = message;
+			btn.disabled = false;
+			btn.textContent = t('ui.enter', 'ENTER');
+		};
+		let profile;
+		try {
+			profile = await getOrCreateProfile(userInput.value.trim());
+			fillProfile(userInput, profile);
+		} catch {
+			showError(t('ui.storage_error', 'Could not save data in this browser.'));
+			return;
 		}
-		window.joinRoom(userName, roomName, password, modal, function(success) {
-			if (!success && btn) {
-				btn.disabled = false;
-				btn.innerText = 'ENTER'
-			}
-		})
-	}
+		if (!form.isConnected) return;
+		joinRoom(profile, roomName, password, modal, success => {
+			if (!success) showError(t('ui.join_failed', 'Could not join. Please try again.'));
+		});
+	};
 }
 
 // 生成登录表单HTML
 // Generate login form HTML
-export function generateLoginForm(isModal = false) {
+function generateLoginForm(isModal = false) {
 	const idPrefix = isModal ? '-modal' : '';
 	return `		<div class="input-group">
 			<input id="userName${idPrefix}" type="text" autocomplete="username" required minlength="1" maxlength="15" placeholder="">
@@ -474,23 +464,74 @@ export function generateLoginForm(isModal = false) {
 			<label for="roomName${idPrefix}" class="floating-label">${t('ui.node_name', 'Room Name')}</label>
 		</div>
 		<div class="input-group">
-			<input id="password${idPrefix}" type="password" autocomplete="${isModal ? 'off' : 'current-password'}" minlength="1" maxlength="15" placeholder="">
+			<input id="password${idPrefix}" type="password" autocomplete="off" minlength="1" maxlength="15" placeholder="">
 			<label for="password${idPrefix}" class="floating-label">${t('ui.node_password', 'Room Password')} <span class="optional">${t('ui.optional', '(optional)')}</span></label>
 		</div>
+		<div class="saved-rooms" hidden>
+			<label for="savedRooms${idPrefix}">${t('ui.saved_rooms', 'Saved rooms')}</label>
+			<select id="savedRooms${idPrefix}"><option value="">${t('ui.choose_saved_room', 'Select a room')}</option></select>
+		</div>
+		<p class="login-status" role="status"></p>
 		<button type="submit" class="login-btn">${t('ui.enter', 'ENTER')}</button>
 	`;
 }
+function fillProfile(input, profile) {
+	if (!profile) return;
+	input.value = displayUsername(profile.name, profile.tag);
+	input.readOnly = true;
+}
+
+function populateLoginForm(form, isModal = false) {
+	form.innerHTML = generateLoginForm(isModal);
+	const [userInput, roomInput, password] = form.querySelectorAll('input');
+	[userInput, roomInput, password].forEach(preventSpaceInput);
+	const picker = form.querySelector('select');
+	let saved;
+	try {
+		fillProfile(userInput, getProfile());
+		saved = new Map(getSavedRooms().map(room => [room.name, room.hasPassword]));
+	} catch {
+		form.querySelector('.login-status').textContent = t('ui.storage_error', 'Could not save data in this browser.');
+		return;
+	}
+	if (!saved.size) return;
+	for (const [name, locked] of saved) {
+		const label = locked ? `${name} ${t('ui.saved_locked', '(password)')}` : name;
+		picker.add(new Option(label, name));
+	}
+	picker.parentElement.hidden = false;
+	const setPasswordRequired = required => {
+		password.required = required;
+		password.nextElementSibling.querySelector('.optional').hidden = required;
+	};
+	roomInput.addEventListener('input', () => {
+		picker.value = saved.has(roomInput.value) ? roomInput.value : '';
+		setPasswordRequired(saved.get(roomInput.value) === true);
+	});
+	picker.addEventListener('change', () => {
+		if (!picker.value) return;
+		roomInput.value = picker.value;
+		password.value = '';
+		for (const input of [roomInput, password]) {
+			input.readOnly = false;
+			input.removeAttribute('style');
+			input.placeholder = '';
+		}
+		setPasswordRequired(saved.get(picker.value));
+		(password.required ? password : form.querySelector('.login-btn')).focus();
+	});
+}
+
 export function openLoginModal() {
 	const modal = document.createElement('div');
 	modal.className = 'login-modal';
-	modal.innerHTML = `<div class="login-modal-bg"></div><div class="login-modal-card"><button class="login-modal-close login-modal-close-abs">&times;</button><h1>${t('ui.enter_node', 'Enter a Room')}</h1><form id="login-form-modal">${generateLoginForm(true)}</form></div>`;
+	modal.innerHTML = `<div class="login-modal-bg"></div><div class="login-modal-card"><button class="login-modal-close login-modal-close-abs">&times;</button><h1>${t('ui.enter_node', 'Enter a Room')}</h1><form id="login-form-modal"></form></div>`;
 	document.body.appendChild(modal);
 	modal.querySelector('.login-modal-close').onclick = () => modal.remove();
-	preventSpaceInput(modal.querySelector('#userName-modal'));
-	preventSpaceInput(modal.querySelector('#roomName-modal'));
-	preventSpaceInput(modal.querySelector('#password-modal'));	const form = modal.querySelector('#login-form-modal');
+	const form = modal.querySelector('#login-form-modal');
+	populateLoginForm(form, true);
 	form.addEventListener('submit', loginFormHandler(modal));
-	autofillRoomPwd('-modal')
+	autofillRoomPwd('-modal');
 }
 
 // Setup member list tabs
@@ -543,14 +584,14 @@ export function autofillRoomPwd(formPrefix = '') {
 	}
 		// Fill in the form fields
 	if (roomValue) {
-		const roomInput = document.getElementById(formPrefix + 'roomName');
+		const roomInput = document.getElementById(`roomName${formPrefix}`);
 		if (roomInput) {
 			roomInput.value = roomValue;
 			roomInput.readOnly = true;
 			roomInput.style.background = isPlaintext ? '#fff9e6' : '#f5f5f5'; // Yellow tint for plaintext
 		}
 				// Always lock password field when coming from a share link
-		const pwdInput = document.getElementById(formPrefix + 'password');
+		const pwdInput = document.getElementById(`password${formPrefix}`);
 		if (pwdInput) {
 			pwdInput.value = pwdValue; // Will be empty string if no password
 			pwdInput.readOnly = true;
@@ -580,7 +621,7 @@ export function initLoginForm() {
 	if (loginFormContainer && loginFormContainer.children.length === 0) {
 		// 只有当登录表单为空时才初始化
 		// Only initialize if login form is empty
-		loginFormContainer.innerHTML = generateLoginForm(false);
+		populateLoginForm(loginFormContainer);
 	}
 	
 	// 为登录页面添加class，用于手机适配
@@ -603,8 +644,8 @@ window.addEventListener('languageChange', () => {
 // 监听重新生成登录表单事件
 window.addEventListener('regenerateLoginForm', () => {
 	const loginFormContainer = document.getElementById('login-form');
-	if (loginFormContainer) {
-		loginFormContainer.innerHTML = generateLoginForm(false);
+	if (loginFormContainer && !loginFormContainer.querySelector('.login-btn:disabled')) {
+		populateLoginForm(loginFormContainer);
 	}
 });
 

@@ -21,6 +21,7 @@ import {
 	createElement
 } from './util.dom.js';
 import { t } from './util.i18n.js';
+import { rememberRoom, rememberTag } from './profile.js';
 let roomsData = [];
 let activeRoomIndex = -1;
 
@@ -94,50 +95,55 @@ export function renderRooms(activeId = 0) {
 
 // Join a room
 // 加入一个房间
-export function joinRoom(userName, roomName, password, modal = null, onResult) {
-	const newRd = getNewRoomData();
-	newRd.roomName = roomName;
-	newRd.myUserName = userName;
-	newRd.password = password;
-	roomsData.push(newRd);
-	const idx = roomsData.length - 1;
-	switchRoom(idx);
-	const sidebarUsername = $id('sidebar-username');
-	if (sidebarUsername) sidebarUsername.textContent = userName;
-	setSidebarAvatar(userName);
-	let closed = false;
+export function joinRoom(profile, roomName, password, modal, onResult) {
+	const room = getNewRoomData();
+	room.roomName = roomName;
+	room.password = password;
+	const index = () => roomsData.indexOf(room);
+	let joined = false;
+	const failJoin = () => {
+		clearTimeout(timeout);
+		room.chat.destruct();
+		onResult(false);
+	};
 	const callbacks = {
 		onServerClosed: () => {
-			setStatus('Node connection closed');
-			if (onResult && !closed) {
-				closed = true;
-				onResult(false)
+			if (!joined) failJoin();
+		},
+		onServerSecured: (username, tag) => {
+			if (joined) return;
+			if (modal && !modal.isConnected) {
+				failJoin();
+				return;
 			}
-		},		onServerSecured: () => {
+			clearTimeout(timeout);
+			joined = true;
+			room.myUserName = username;
+			roomsData.push(room);
+			switchRoom(index());
 			if (modal) modal.remove();
 			else {
-				const loginContainer = $id('login-container');
-				if (loginContainer) loginContainer.style.display = 'none';
-				const chatContainer = $id('chat-container');
-				if (chatContainer) chatContainer.style.display = '';
-				
-
+				$id('login-container').style.display = 'none';
+				$id('chat-container').style.display = '';
 			}
-			if (onResult && !closed) {
-				closed = true;
-				onResult(true)
+			onResult(true);
+			addSystemMsg(t('system.secured', 'Connection secured'));
+			try {
+				rememberTag(profile.token, tag);
+				rememberRoom(roomName, Boolean(password));
+			} catch {
+				addSystemMsg(t('ui.storage_error', 'Could not save data in this browser.'));
 			}
-			addSystemMsg(t('system.secured', 'connection secured'))
 		},
-		onClientSecured: (user) => handleClientSecured(idx, user),
-		onClientList: (list, selfId) => handleClientList(idx, list, selfId),
-		onClientLeft: (clientId) => handleClientLeft(idx, clientId),
-		onClientMessage: (msg) => handleClientMessage(idx, msg)
+		onClientSecured: user => handleClientSecured(index(), user),
+		onClientList: (list, selfId) => handleClientList(index(), list, selfId),
+		onClientMessage: msg => handleClientMessage(index(), msg)
 	};
-	const chatInst = new window.NodeCrypt(window.config, callbacks);
-	chatInst.setCredentials(userName, roomName, password);
-	chatInst.connect();
-	roomsData[idx].chat = chatInst
+	room.chat = new window.NodeCrypt(window.config, callbacks);
+	const timeout = setTimeout(failJoin, 15000);
+	if (!room.chat.setCredentials(profile.name, roomName, password, profile.token) || !room.chat.connect()) {
+		failJoin();
+	}
 }
 
 // Handle the client list update
@@ -238,20 +244,17 @@ export function handleClientMessage(idx, msg) {
 	if (!newRd) return;
 
 	// Prevent processing own messages unless it's a private message sent to oneself
-	if (msg.clientId === newRd.myId && msg.userName === newRd.myUserName && !msg.type.includes('_private')) {
+	if (msg.clientId === newRd.myId && msg.username === newRd.myUserName && !msg.type.includes('_private')) {
 		return;
 	}
 
 	let msgType = msg.type || 'text';
+	const realUserName = msg.username;
 
 	// Handle file messages
 	if (msgType.startsWith('file_')) {
 		// Part 1: Update message history and send notifications (for 'file_start' type)
 		if (msgType === 'file_start' || msgType === 'file_start_private') {
-			let realUserName = msg.userName;
-			if (!realUserName && msg.clientId && newRd.userMap[msg.clientId]) {
-				realUserName = newRd.userMap[msg.clientId].userName || newRd.userMap[msg.clientId].username || newRd.userMap[msg.clientId].name;
-			}
 			const historyMsgType = msgType === 'file_start_private' ? 'file_private' : 'file';
 			
 			const fileId = msg.data && msg.data.fileId;
@@ -283,7 +286,7 @@ export function handleClientMessage(idx, msg) {
 			// If it's the active room, delegate to util.file.js to handle UI and file transfer state.
 			// This applies to all file-related messages (file_start, file_volume, file_end, etc.)
 			if (window.handleFileMessage) {
-				window.handleFileMessage(msg.data, msgType.includes('_private'));
+				window.handleFileMessage({ ...msg.data, userName: realUserName }, msgType.includes('_private'));
 			}
 		} else {
 			// If it's not the active room, only increment unread count for 'file_start' messages.
@@ -305,10 +308,6 @@ export function handleClientMessage(idx, msg) {
 		} else if (msg.data && typeof msg.data === 'object' && msg.data.image) {
 			msgType = 'image';
 		}
-	}
-	let realUserName = msg.userName;
-	if (!realUserName && msg.clientId && newRd.userMap[msg.clientId]) {
-		realUserName = newRd.userMap[msg.clientId].userName || newRd.userMap[msg.clientId].username || newRd.userMap[msg.clientId].name;
 	}
 
 	// Add message to messages array for chat history

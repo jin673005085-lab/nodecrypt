@@ -14,6 +14,7 @@ import chacha from 'js-chacha20';
 import {
 	Buffer
 } from 'buffer';
+import { displayUsername, isNickname, isProfileTag } from './profile.js';
 window.Buffer = Buffer;
 
 // Main NodeCrypt class for secure communication
@@ -74,11 +75,12 @@ class NodeCrypt {
 
 	// Set user credentials (username, channel, password)
 	// 设置用户凭证（用户名、频道、密码）
-	setCredentials(username, channel, password) {
+	setCredentials(username, channel, password, token) {
 		this.logEvent('setCredentials');
 		try {
 			this.credentials = {
 				username: username,
+				token,
 				channel: sha256(channel),
 				password: sha256(password)
 			}
@@ -101,6 +103,9 @@ class NodeCrypt {
 		this.serverKeys = null;
 		this.serverShared = null;
 		this.channel = {};
+		this.joined = false;
+		this.profileTags = false;
+		this.displayUsername = this.credentials.username;
 		try {
 			this.connection = new WebSocket(this.config.wsAddress);
 			this.connection.onopen = this.onOpen;
@@ -138,19 +143,16 @@ class NodeCrypt {
 		this.serverKeys = null;
 		this.serverShared = null;
 		this.credentials = null;
-		this.connection.onopen = null;
-		this.connection.onmessage = null;
-		this.connection.onerror = null;
-		this.connection.onclose = null;
-		try {
-			this.connection.removeAllListeners()
-		} catch (error) {
-			this.logEvent('destruct', error, 'error')
-		}
-		try {
-			this.connection.close()
-		} catch (error) {
-			this.logEvent('destruct', error, 'error')
+		if (this.connection) {
+			this.connection.onopen = null;
+			this.connection.onmessage = null;
+			this.connection.onerror = null;
+			this.connection.onclose = null;
+			try {
+				this.connection.close();
+			} catch (error) {
+				this.logEvent('destruct', error, 'error');
+			}
 		}
 		this.connection = null;
 		this.channel = {};
@@ -177,7 +179,7 @@ class NodeCrypt {
 	// WebSocket message event handler
 	// WebSocket 消息事件处理
 	async onMessage(event) {
-		if (!event || !this.isString(event.data)) {
+		if (!event || event.target !== this.connection || !this.isString(event.data)) {
 			return
 		}
 		if (event.data === 'pong') {
@@ -187,10 +189,9 @@ class NodeCrypt {
 		try {
 			const data = JSON.parse(event.data);
 			if (data.type === 'server-key') {
-				const result = await this.handleServerKey(data.key);
-				if (!result) {
-					return
-				}
+				this.profileTags = data.profileTags === true;
+				await this.handleServerKey(data.key);
+				return;
 			}
 		} catch (e) {}
 		if (!this.serverShared) {
@@ -207,7 +208,7 @@ class NodeCrypt {
 							name: 'SHA-256'
 						}
 					}, false, ['verify']), Buffer.from(parts[1], 'base64'), Buffer.from(parts[0], 'hex')) === true) {
-					this.serverShared = Buffer.from(await crypto.subtle.deriveBits({
+					const shared = Buffer.from(await crypto.subtle.deriveBits({
 						name: 'ECDH',
 						namedCurve: 'P-384',
 						public: await crypto.subtle.importKey('raw', Buffer.from(parts[0], 'hex'), {
@@ -215,17 +216,13 @@ class NodeCrypt {
 							namedCurve: 'P-384'
 						}, true, [])
 					}, this.serverKeys.privateKey, 384)).slice(8, 40);
+					if (event.target !== this.connection || !this.credentials) return;
+					this.serverShared = shared;
 					this.sendMessage(this.encryptServerMessage({
 						a: 'j',
-						p: this.credentials.channel
+						p: this.credentials.channel,
+						token: this.profileTags ? this.credentials.token : undefined
 					}, this.serverShared));
-					if (this.callbacks.onServerSecured) {
-						try {
-							this.callbacks.onServerSecured()
-						} catch (error) {
-							this.logEvent('onMessage-server-secured-callback', error, 'error')
-						}
-					}
 				}
 			} catch (error) {
 				this.logEvent('onMessage', error, 'error')
@@ -238,6 +235,18 @@ class NodeCrypt {
 			return
 		}
 		if (serverDecrypted.a === 'l' && this.isArray(serverDecrypted.p)) {
+			if (!this.joined) {
+				const tag = serverDecrypted.tag;
+				if (this.profileTags && this.credentials.token && !isProfileTag(tag)) return;
+				this.displayUsername = displayUsername(this.credentials.username, tag);
+				this.joined = true;
+				try {
+					this.callbacks.onServerSecured?.(this.displayUsername, tag);
+				} catch (error) {
+					this.logEvent('onMessage-server-secured-callback', error, 'error');
+				}
+				if (event.target !== this.connection) return;
+			}
 			try {
 				for (const clientId in this.channel) {
 					if (serverDecrypted.p.indexOf(clientId) < 0) {
@@ -304,7 +313,7 @@ class NodeCrypt {
 					a: 'c',
 					p: this.encryptClientMessage({
 						a: 'u',
-						p: this.credentials.username
+						p: this.displayUsername
 					}, this.channel[serverDecrypted.c].shared),
 					c: serverDecrypted.c
 				}, this.serverShared))
@@ -320,7 +329,13 @@ class NodeCrypt {
 				return
 			}
 			if (clientDecrypted.a === 'u' && this.isString(clientDecrypted.p) && clientDecrypted.p.match(/\S+/) && !this.channel[serverDecrypted.c].username) {
-				this.channel[serverDecrypted.c].username = clientDecrypted.p.replace(/^\s+/, '').replace(/\s+$/, '');
+				let username = clientDecrypted.p.trim();
+				if (this.profileTags) {
+					const name = username.split('#', 1)[0].replace(/\p{C}/gu, '').trim();
+					if (!name || (isProfileTag(serverDecrypted.tag) && !isNickname(name))) return;
+					username = displayUsername(name, serverDecrypted.tag);
+				}
+				this.channel[serverDecrypted.c].username = username;
 				if (this.callbacks.onClientSecured) {
 					try {
 						this.callbacks.onClientSecured({

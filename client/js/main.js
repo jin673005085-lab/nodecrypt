@@ -50,8 +50,7 @@ import {
 // Import room-related variables and functions from room.js
 import {
 	roomsData,         // 当前所有房间的数据 / Data of all rooms
-	activeRoomIndex,   // 当前激活的房间索引 / Index of the active room
-	joinRoom           // 加入房间的函数 / Function to join a room
+	activeRoomIndex    // 当前激活的房间索引 / Index of the active room
 } from './room.js';
 
 // 从 chat.js 中导入聊天功能相关的函数
@@ -70,12 +69,10 @@ import {
 import {	renderUserList,       // 渲染用户列表 / Render user list
 	renderMainHeader,     // 渲染主标题栏 / Render main header
 	setupMoreBtnMenu,     // 设置更多按钮的下拉菜单 / Setup "more" button menu
-	preventSpaceInput,    // 防止输入空格 / Prevent space input in form fields
 	loginFormHandler,     // 登录表单提交处理器 / Login form handler
 	openLoginModal,       // 打开登录窗口 / Open login modal
 	setupTabs,            // 设置页面标签切换 / Setup tab switching
 	autofillRoomPwd,      // 自动填充房间密码 / Autofill room password
-	generateLoginForm,    // 生成登录表单HTML / Generate login form HTML
 	initLoginForm,        // 初始化登录表单 / Initialize login form
 	initFlipCard          // 初始化翻转卡片功能 / Initialize flip card functionality
 } from './ui.js';
@@ -97,7 +94,6 @@ updateStaticTexts();
 // Expose functions to the global window object for accessibility
 window.addSystemMsg = addSystemMsg;
 window.addOtherMsg = addOtherMsg;
-window.joinRoom = joinRoom;
 window.notifyMessage = notifyMessage;
 window.setupEmojiPicker = setupEmojiPicker;
 window.handleFileMessage = handleFileMessage;
@@ -126,11 +122,6 @@ window.addEventListener('DOMContentLoaded', () => {
 	if (joinBtn) {
 		joinBtn.onclick = openLoginModal; // 点击打开登录窗口 / Click to open login modal
 	}
-	// 阻止用户输入用户名、房间名和密码时输入空格
-	// Prevent space input for username, room name, and password fields
-	preventSpaceInput($id('userName'));
-	preventSpaceInput($id('roomName'));
-	preventSpaceInput($id('password'));
 	
 	// 初始化翻转卡片功能 / Initialize flip card functionality
 	initFlipCard();

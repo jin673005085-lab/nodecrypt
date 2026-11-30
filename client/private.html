@@ -57,9 +57,9 @@
         </header>
         <div class="side-top actions"><button id="new-group" type="button">建群</button><button id="new-dm" type="button" class="plain">私聊</button></div>
         <ul id="room-list" aria-label="会话列表"></ul>
-        <a id="legacy-link" href="/legacy">旧版临时房间</a>
       </aside>
       <article class="conversation" aria-label="当前会话">
+        <img id="conversation-wallpaper" alt="" hidden>
         <div id="empty-room" class="empty"><p>选择会话，或创建一个新群。</p></div>
         <div id="room-view" hidden>
           <header class="room-header">
@@ -77,7 +77,11 @@
               <label class="screen-reader" for="message">消息</label><textarea id="message" name="message" placeholder="写消息…" maxlength="2000" rows="1"></textarea>
               <label class="file-picker"><span class="screen-reader">添加附件</span><input name="attachment" type="file"></label>
             </div>
-            <button type="submit">发送</button>
+            <button type="submit" aria-label="发送">
+              <svg viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true">
+                <path d="M15.964.686a.5.5 0 0 0-.65-.65L.767 5.855H.766l-.452.18a.5.5 0 0 0-.082.887l.41.26.001.002 4.995 3.178 3.178 4.995.002.002.26.41a.5.5 0 0 0 .886-.083zm-1.833 1.89L6.637 10.07l-.215-.338a.5.5 0 0 0-.154-.154l-.338-.215 7.494-7.494 1.178-.471z"/>
+              </svg>
+            </button>
           </form>
         </div>
       </article>

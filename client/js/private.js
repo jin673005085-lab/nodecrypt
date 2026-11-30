@@ -1,10 +1,13 @@
 import { displayUsername, getProfile } from './profile.js';
 import { MAX_FILE, encode, isId, loginProof, identityProof, random, roomProof } from './private-protocol.js';
 import { ready, makeIdentity, verifiedPerson, makeChange, checkRoom, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from './private-crypto.js';
+import { THEMES } from './util.theme.js';
 
 const $ = (id) => document.getElementById(id);
 const seedKey = 'melody:recovery:1';
 const pendingKey = 'melody:pending:1';
+const wallpaperKey = 'melody:wallpaper:1';
+const wallpapers = [{ id: 'default' }, ...THEMES.map(({ id, background }) => ({ id, src: background.slice(4, -1) }))];
 const authForms = ['register', 'backup', 'login', 'pair'];
 const nameOf = ({ name, tag }) => displayUsername(name, tag);
 const roomLabel = (room) => room.peer_name ? displayUsername(room.peer_name, room.peer_tag) : room.name;
@@ -108,6 +111,7 @@ function enter(profile, keys, seed) {
   $('auth').hidden = true;
   for (const form of authForms) $(form).reset();
   enrollment = null;
+  applyWallpaper(currentWallpaper());
   $('workspace').hidden = false;
   $('account-button').textContent = nameOf(account);
   $('account-button').setAttribute('aria-label', `我的账户 ${nameOf(account)}`);
@@ -199,6 +203,7 @@ function formFor(controls, label, onSubmit) {
 function showAccount() {
   const [label, fingerprint] = field('身份公钥', { value: account.id, readOnly: true });
   panel(nameOf(account), label, button('复制身份公钥', () => copy(fingerprint)),
+    button('聊天壁纸', showWallpapers),
     button('查看恢复密钥', () => {
       const [label, seed] = field('恢复密钥', { value: localStorage.getItem(seedKey), readOnly: true });
       panel('恢复密钥', el('p', '它能解密你的历史消息和附件，请保存到安全的地方。'), label, button('复制恢复密钥', () => copy(seed)));
@@ -209,6 +214,38 @@ function showAccount() {
       localStorage.removeItem(seedKey);
       location.reload();
     }, 'plain danger'));
+}
+
+function currentWallpaper() {
+  const saved = localStorage.getItem(wallpaperKey);
+  return wallpapers.find(({ id }) => id === saved) ?? wallpapers[0];
+}
+
+function applyWallpaper({ src }) {
+  const image = $('conversation-wallpaper');
+  image.hidden = !src;
+  if (src) image.src = src;
+  else image.removeAttribute('src');
+}
+
+function showWallpapers() {
+  const current = currentWallpaper();
+  const list = el('div', '', 'wallpaper-options');
+  for (const [index, wallpaper] of wallpapers.entries()) {
+    const label = index ? `壁纸 ${index}` : '默认壁纸';
+    const tile = button(index ? '' : '默认', () => {
+      localStorage.setItem(wallpaperKey, wallpaper.id);
+      applyWallpaper(wallpaper);
+      list.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
+      tile.setAttribute('aria-pressed', 'true');
+    }, 'wallpaper-option');
+    tile.title = label;
+    tile.setAttribute('aria-label', label);
+    tile.setAttribute('aria-pressed', String(wallpaper === current));
+    if (wallpaper.src) tile.append(Object.assign(el('img'), { alt: '', src: wallpaper.src }));
+    list.append(tile);
+  }
+  panel('聊天壁纸', list, button('返回我的账户', showAccount));
 }
 
 function showApproval() {

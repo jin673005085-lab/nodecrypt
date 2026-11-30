@@ -54,14 +54,14 @@ input[readonly] { font-family: ui-monospace, monospace; font-size: .88rem; }
 #invites-button { flex: none; padding-inline: .5rem; font-size: .85rem; }
 .side-top { padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
 #room-list, #member-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; list-style: none; }
-#room-list { padding: .4rem .5rem; }
+#room-list { padding: .4rem .5rem max(.4rem, env(safe-area-inset-bottom)); }
 .room-item { color: var(--text); background: transparent; text-align: left; border: none; width: 100%; display: grid; gap: .2rem; padding: .78rem .85rem; overflow-wrap: anywhere; }
 .room-item:hover { background: var(--highlight); }
 .room-item[aria-current="true"] { background: var(--selected); }
 .room-item small { color: var(--quiet); }
 .room-item[aria-current="true"] small { color: var(--text); }
-#legacy-link { padding: .85rem 1rem max(.85rem, env(safe-area-inset-bottom)); font-size: .88rem; }
 .conversation { position: relative; isolation: isolate; background: var(--wallpaper); }
+#conversation-wallpaper { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 .conversation::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: url(../assets/wallpaper-1.webp) left top / auto 100% repeat-x; opacity: .15; mix-blend-mode: multiply; }
 .empty { display: grid; height: 100%; place-items: center; padding: 1rem; text-align: center; }
 .empty p, .older button, #room-paused { padding: .55rem .85rem; border-radius: 1rem; color: var(--quiet); background: var(--surface); }
@@ -90,7 +90,22 @@ input[readonly] { font-family: ui-monospace, monospace; font-size: .88rem; }
 #compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .5rem; width: min(82%, 780px); margin: 0 auto max(.8rem, env(safe-area-inset-bottom)); }
 .compose-box { min-width: 0; padding: .3rem .65rem; background: var(--surface); border-radius: 1rem; box-shadow: 0 1px 8px #0002; }
 #compose textarea { display: block; resize: vertical; min-height: 2.4rem; max-height: 20dvh; border: 0; padding: .6rem .25rem .35rem; }
-#compose > button { width: 3.1rem; height: 3.1rem; padding: 0; border-radius: 50%; box-shadow: 0 1px 5px #0002; }
+#compose > button {
+  display: grid;
+  place-items: center;
+  width: 3.1rem;
+  height: 3.1rem;
+  padding: 0;
+  border-radius: 50%;
+  background: linear-gradient(138deg, #0397df 15%, #309bd0 65%);
+  color: #fff;
+  box-shadow: 0 .5rem 1rem #0002;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #compose > button { transition: transform .2s ease; }
+  #compose > button:enabled:hover { transform: translateY(-2px); }
+  #compose > button:enabled:active { transform: scale(.95); }
+}
 .file-picker input { border: 0; padding: .15rem 0; color: var(--quiet); font-size: .8rem; cursor: pointer; }
 .file-picker input::file-selector-button { padding: .32rem .48rem; margin-right: .5rem; border: 0; border-radius: .45rem; background: var(--highlight); color: var(--accent); cursor: pointer; }
 #room-paused { justify-self: center; margin: 0 .75rem max(.8rem, env(safe-area-inset-bottom)); }
@@ -99,6 +114,21 @@ dialog { width: min(480px, calc(100vw - 1.5rem)); max-height: min(82dvh, 710px);
 dialog::backdrop { background: #13243b88; }
 dialog > header { display: flex; align-items: center; justify-content: space-between; gap: .65rem; margin-bottom: .8rem; }
 #panel-notice { margin-bottom: .8rem; }
+.wallpaper-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+.wallpaper-option { position: relative; overflow: hidden; padding: 0; aspect-ratio: 4 / 3; border: 2px solid var(--line); background: var(--wallpaper); color: var(--text); font-size: .85rem; }
+.wallpaper-option img { display: block; width: 100%; height: 100%; object-fit: fill; }
+.wallpaper-option[aria-pressed="true"] { border-color: var(--accent); }
+.wallpaper-option[aria-pressed="true"]::after {
+  content: "✓" / "";
+  position: absolute;
+  right: .2rem;
+  bottom: .2rem;
+  width: 1.25rem;
+  line-height: 1.25rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+}
 .panel-list { list-style: none; padding: 0; display: grid; gap: .55rem; }
 .panel-list li { border-top: 1px solid var(--line); padding-top: .55rem; display: flex; align-items: center; gap: .6rem; justify-content: space-between; overflow-wrap: anywhere; }
 .screen-reader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

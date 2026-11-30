@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
-  MAX_FILE, MAX_MEMBERS, SESSION_SECONDS, isId, isUuid, encode, random, digest, text,
+  MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_MEMBERS, SESSION_SECONDS, isId, isUuid, encode, random, digest, text,
   identityProof, roomProof, memberProof, messageProof, loginProof, verify,
 } from '../client/js/private-protocol.js';
 
@@ -33,6 +33,61 @@ async function readBody(request, limit) {
   return new Blob(chunks);
 }
 
+function avatarDimensions(bytes, type) {
+  const data = new DataView(bytes);
+  const end = data.byteLength;
+  if (type === 'image/gif' && end >= 14 && data.getUint32(0) === 0x47494638 &&
+      [0x3761, 0x3961].includes(data.getUint16(4)) && data.getUint8(end - 1) === 0x3b) {
+    const width = data.getUint16(6, true);
+    const height = data.getUint16(8, true);
+    if (!width || !height || Math.max(width, height) > MAX_AVATAR_EDGE) return [];
+    let offset = 13 + gifColorTable(data.getUint8(10));
+    let canvasPixels = 0;
+    while (offset < end - 1) {
+      const block = data.getUint8(offset++);
+      if (block === 0x2c && offset + 10 < end) {
+        const x = data.getUint16(offset, true);
+        const y = data.getUint16(offset + 2, true);
+        const w = data.getUint16(offset + 4, true);
+        const h = data.getUint16(offset + 6, true);
+        if (!w || !h || x + w > width || y + h > height) return [];
+        canvasPixels += width * height;
+        if (canvasPixels > 64 * 1024 * 1024) return [];
+        offset += 10 + gifColorTable(data.getUint8(offset + 8));
+      } else if (block === 0x21 && offset < end - 1) {
+        offset++;
+      } else return [];
+      while (offset < end && data.getUint8(offset)) offset += 1 + data.getUint8(offset);
+      offset++;
+    }
+    if (offset === end - 1 && canvasPixels) return [width, height];
+  }
+  if (type === 'image/png' && end >= 45 && data.getUint32(0) === 0x89504e47 &&
+      data.getUint32(4) === 0x0d0a1a0a && data.getUint32(8) === 13 && data.getUint32(12) === 0x49484452 &&
+      data.getUint32(end - 8) === 0x49454e44) {
+    return [data.getUint32(16), data.getUint32(20)];
+  }
+  if (type === 'image/jpeg' && end >= 12 && data.getUint16(0) === 0xffd8 && data.getUint16(end - 2) === 0xffd9) {
+    for (let offset = 2; offset + 4 < end;) {
+      if (data.getUint8(offset++) !== 0xff) break;
+      while (offset < end && data.getUint8(offset) === 0xff) offset++;
+      if (offset + 3 >= end) break;
+      const marker = data.getUint8(offset++);
+      const length = data.getUint16(offset);
+      if (length < 2 || offset + length > end - 2 || marker === 0xda) break;
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && length >= 8) {
+        return [data.getUint16(offset + 5), data.getUint16(offset + 3)];
+      }
+      offset += length;
+    }
+  }
+  return [];
+}
+
+function gifColorTable(packed) {
+  return packed & 128 ? 3 * (2 << (packed & 7)) : 0;
+}
+
 function decodeJson(value) {
   let result;
   try { result = JSON.parse(value); } catch { fail(400, '请求格式不正确'); }
@@ -57,12 +112,14 @@ export class PrivateChat {
     this.sql = state.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, tag INTEGER UNIQUE NOT NULL, box TEXT NOT NULL, proof TEXT NOT NULL, admin INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS avatars (account TEXT PRIMARY KEY REFERENCES accounts(id), revision TEXT NOT NULL, type TEXT NOT NULL, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, secret TEXT UNIQUE NOT NULL, label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS challenges_account ON challenges(account, expires);
       CREATE TABLE IF NOT EXISTS pairings (id TEXT PRIMARY KEY, payload TEXT NOT NULL, owner TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(id), name TEXT NOT NULL, kind TEXT NOT NULL, signature TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS deleted_rooms (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS members (room TEXT NOT NULL REFERENCES rooms(id), account TEXT NOT NULL REFERENCES accounts(id), active INTEGER NOT NULL, PRIMARY KEY(room, account));
       CREATE TABLE IF NOT EXISTS member_changes (room TEXT NOT NULL REFERENCES rooms(id), version INTEGER NOT NULL, previous TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, box TEXT, signature TEXT NOT NULL, PRIMARY KEY(room, version));
       CREATE INDEX IF NOT EXISTS members_account ON members(account);
@@ -95,7 +152,7 @@ export class PrivateChat {
     if (method !== 'GET' || path === 'stream') {
       if (request.headers.get('Origin') !== url.origin) fail(403, '请求来源不正确');
     }
-    const uploading = /^rooms\/[^/]+\/messages$/.test(path);
+    const uploading = path === 'avatars' || /^rooms\/[^/]+\/messages$/.test(path);
     let data;
     if (method === 'POST' && !uploading) {
       if (!request.headers.get('Content-Type')?.startsWith('application/json')) fail(415, '请求格式不正确');
@@ -109,6 +166,9 @@ export class PrivateChat {
 
     const session = await this.session(request);
     if (method === 'GET' && path === 'me') return json(session.account);
+    if (method === 'GET' && path === 'avatars') return json(this.list('SELECT account, revision FROM avatars'));
+    if (method === 'POST' && path === 'avatars') return this.saveAvatar(session.account, request);
+    if (method === 'GET' && path.startsWith('avatars/')) return this.avatar(path.slice('avatars/'.length));
     if (method === 'POST' && path === 'logout') {
       this.sql.exec('DELETE FROM sessions WHERE token = ?', session.token);
       for (const socket of this.state.getWebSockets(session.token)) socket.close(1000, 'Signed out');
@@ -122,7 +182,7 @@ export class PrivateChat {
     }
     if (method === 'GET' && path === 'people') return json(this.list('SELECT id, name, tag, box, proof FROM accounts ORDER BY tag'));
     if (method === 'GET' && path === 'rooms') return json(this.list(`
-      SELECT r.*, m.active, p.name AS peer_name, p.tag AS peer_tag,
+      SELECT r.*, m.active, p.id AS peer_id, p.name AS peer_name, p.tag AS peer_tag,
         (SELECT MAX(k.seq) FROM recipients k JOIN messages msg ON msg.seq = k.seq WHERE k.account = m.account AND msg.room = r.id) AS last
       FROM members m JOIN rooms r ON r.id = m.room
       LEFT JOIN members peer ON r.kind = 'direct' AND peer.room = r.id AND peer.account != m.account
@@ -139,9 +199,37 @@ export class PrivateChat {
     });
     if (method === 'GET' && action === 'messages' && !part) return this.history(session.account, room, url.searchParams);
     if (method === 'GET' && action === 'file' && part) return this.attachment(session.account, room, part);
+    if (method === 'POST' && action === 'delete' && part === undefined) return this.deleteGroup(session.account, room);
     if (method === 'POST' && action === 'members' && !part) return this.updateMembers(session.account, room, data);
     if (method === 'POST' && action === 'messages' && !part) return this.send(session.account, room, request);
     fail(404, '未找到请求');
+  }
+
+  async saveAvatar(account, request) {
+    const type = request.headers.get('Content-Type');
+    if (!AVATAR_TYPES.includes(type)) fail(415, '请选择 JPG、PNG 或 GIF 图片');
+    const bytes = await (await readBody(request, MAX_AVATAR)).arrayBuffer();
+    const [width, height] = avatarDimensions(bytes, type);
+    if (!width || !height || Math.max(width, height) > MAX_AVATAR_EDGE) {
+      fail(400, '图片无效、尺寸过大或 GIF 动画过长');
+    }
+    const revision = await digest(bytes);
+    this.sql.exec(`INSERT INTO avatars VALUES (?, ?, ?, ?) ON CONFLICT(account) DO UPDATE SET
+      revision = excluded.revision, type = excluded.type, bytes = excluded.bytes`, account.id, revision, type, bytes);
+    this.notify(null, { avatar: true });
+    return json({ ok: true });
+  }
+
+  avatar(account) {
+    const image = isId(account) && this.one('SELECT type, bytes FROM avatars WHERE account = ?', account);
+    if (!image) fail(404, '未找到头像');
+    return new Response(image.bytes, { headers: {
+      'Content-Type': image.type,
+      'Cache-Control': 'no-store',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+    } });
   }
 
   cookie(value, seconds) {
@@ -298,6 +386,7 @@ export class PrivateChat {
       await this.validateChange(account, data, change);
     }
     const id = this.transaction(() => {
+      if (this.one('SELECT 1 FROM deleted_rooms WHERE id = ?', data.id)) fail(409, '此群聊已删除');
       if (data.kind === 'direct') {
         const existing = this.one(`SELECT r.id FROM rooms r JOIN members a ON a.room = r.id AND a.account = ? AND a.active = 1
           JOIN members b ON b.room = r.id AND b.account = ? AND b.active = 1 WHERE r.kind = 'direct'`, account.id, change.target);
@@ -315,6 +404,23 @@ export class PrivateChat {
     });
     this.notify(change ? [account.id, change.target] : [account.id], { room: id });
     return json({ id });
+  }
+
+  deleteGroup(account, room) {
+    if (room.kind !== 'group' || room.owner !== account.id || !room.active) fail(403, '只有群主可以删除群聊');
+    const users = this.transaction(() => {
+      const members = this.list('SELECT account FROM members WHERE room = ?', room.id);
+      this.sql.exec('INSERT INTO deleted_rooms VALUES (?)', room.id);
+      this.sql.exec('DELETE FROM attachment_chunks WHERE seq IN (SELECT seq FROM messages WHERE room = ?)', room.id);
+      this.sql.exec('DELETE FROM recipients WHERE seq IN (SELECT seq FROM messages WHERE room = ?)', room.id);
+      this.sql.exec('DELETE FROM messages WHERE room = ?', room.id);
+      this.sql.exec('DELETE FROM member_changes WHERE room = ?', room.id);
+      this.sql.exec('DELETE FROM members WHERE room = ?', room.id);
+      this.sql.exec('DELETE FROM rooms WHERE id = ?', room.id);
+      return members.map(({ account }) => account);
+    });
+    this.notify(users, { room: room.id });
+    return json({ ok: true });
   }
 
   async updateMembers(account, room, change) {
@@ -372,6 +478,7 @@ export class PrivateChat {
         return { seq: previous.seq, users: [] };
       }
       const latest = this.one('SELECT version FROM rooms WHERE id = ?', room.id);
+      if (!latest) fail(404, '未找到会话');
       const users = this.list('SELECT account FROM members WHERE room = ? AND active = 1 ORDER BY account', room.id).map((person) => person.account);
       if (latest.version !== data.version || !users.includes(account.id) || (room.kind === 'direct' && users.length !== 2)) fail(409, '成员已变更，请重新发送');
       if (data.keys.length !== users.length || data.keys.some((item, index) => item?.id !== users[index] || typeof item.sealed !== 'string' || !/^[A-Za-z0-9_-]{107}$/.test(item.sealed))) fail(400, '收件人密钥不完整');
@@ -410,7 +517,8 @@ export class PrivateChat {
 
   notify(users, event) {
     const payload = JSON.stringify(event);
-    for (const user of users) for (const socket of this.state.getWebSockets(user)) {
+    const sockets = users ? users.flatMap(user => this.state.getWebSockets(user)) : this.state.getWebSockets();
+    for (const socket of sockets) {
       try {
         if (socket.deserializeAttachment() <= now()) socket.close(1000, 'Session expired');
         else socket.send(payload);

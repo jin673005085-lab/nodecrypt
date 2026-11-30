@@ -36,11 +36,13 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   t.after(() => local.dispose());
 
   async function request(path, data, account, status = 200, isBytes = false) {
-    const headers = { Origin: origin };
+    const headers = { Origin: origin, Connection: 'close' };
     if (account?.cookie) headers.Cookie = account.cookie;
     const file = data instanceof FormData;
-    if (data !== undefined && !file) headers['Content-Type'] = 'application/json';
-    const body = data === undefined || file || typeof data === 'string' ? data : JSON.stringify(data);
+    const image = data instanceof Blob;
+    if (image) Object.assign(headers, { 'Content-Type': data.type, Connection: 'close' });
+    else if (data !== undefined && !file) headers['Content-Type'] = 'application/json';
+    const body = image ? new Uint8Array(await data.arrayBuffer()) : data === undefined || file || typeof data === 'string' ? data : JSON.stringify(data);
     const response = await local.dispatchFetch(`${origin}${prefix}${path}`, { method: data === undefined ? 'GET' : 'POST', body, headers });
     const value = isBytes && response.ok ? await response.arrayBuffer() : await response.json();
     assert.equal(response.status, status, `${path}: ${value.error || ''}`);
@@ -91,6 +93,39 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   const { code } = await request('invites', { label: 'Outsider' }, admin);
   await register(outsider, code, false, 200);
   await request('invites', { label: 'Denied' }, member, 403);
+
+  const gif = Buffer.from('47494638396101000100800000ff00000000ff21ff0b4e45545343415045322e30030100000021f90400320000002c000000000100010000020244010021f90400320000002c00000000010001000002024c01003b', 'hex');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAKklEQVR4nO3NQQ0AAAjEMEjwjXVMcL9OwNq1FW2yewAAAAAAAAAAAPDXAQtpAP0Nqg/wAAAAAElFTkSuQmCC', 'base64');
+  const upload = (bytes, type, user, status) => request('avatars', new Blob([bytes], { type }), user, status);
+  const avatarPath = `avatars/${member.id}`;
+  await request('avatars', undefined, null, 401);
+  await request(avatarPath, undefined, admin, 404);
+  await upload(gif, 'image/gif', null, 401);
+  await upload(gif, 'image/svg+xml', member, 415);
+  await upload(png, 'image/gif', member, 400);
+  await upload(Buffer.alloc(1024 * 1024 + 1), 'image/gif', member, 413);
+  const oversizeGif = Buffer.from(gif);
+  oversizeGif.writeUInt16LE(1025, 6);
+  await upload(oversizeGif, 'image/gif', member, 400);
+  const wrongFrame = Buffer.from(gif);
+  wrongFrame.writeUInt16LE(2, wrongFrame.indexOf(0x2c) + 5);
+  await upload(wrongFrame, 'image/gif', member, 400);
+  assert.equal((await local.dispatchFetch(`${origin}${prefix}avatars`, {
+    method: 'POST', headers: { Origin: 'https://other.test', Cookie: member.cookie, 'Content-Type': 'image/gif', Connection: 'close' }, body: gif,
+  })).status, 403);
+  await upload(gif, 'image/gif', member, 200);
+  await request(avatarPath, undefined, null, 401);
+  assert.deepEqual(await request('avatars', undefined, admin), [{ account: member.id, revision: await digest(gif) }]);
+  const image = await local.dispatchFetch(`${origin}${prefix}${avatarPath}`, { headers: { Cookie: admin.cookie } });
+  assert.equal(image.headers.get('Content-Type'), 'image/gif');
+  assert.equal(image.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  assert.equal(image.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), gif);
+  await upload(png, 'image/png', member, 200);
+  assert.deepEqual(await request('avatars', undefined, admin), [{ account: member.id, revision: await digest(png) }]);
+  assert.deepEqual(Buffer.from(await request(avatarPath, undefined, admin, 200, true)), png);
+  await request(`avatars/${admin.id}`, undefined, member, 404);
+
 
   const room = { id: `${admin.id}.${crypto.randomUUID()}`, owner: admin.id, name: 'Persistent', kind: 'group' };
   room.signature = admin.keys.sign(roomProof(room));
@@ -163,4 +198,35 @@ test('invite-only enrollment and encrypted history survive reconnect, device rec
   assert.deepEqual(await openAttachment(room.id, otherDevice.keys, message, await request(attachmentPath, undefined, otherDevice, 200, true)), bytes);
   const keyBefore = openMessage(room.id, otherDevice.keys, (await history(otherDevice))[0]);
   assert.deepEqual(keyBefore, { text: 'While in the group', attachment: { name: file.name, type: '' } });
+
+  const direct = { id: `${admin.id}.${crypto.randomUUID()}`, owner: admin.id, name: member.name, kind: 'direct' };
+  direct.signature = admin.keys.sign(roomProof(direct));
+  direct.change = makeChange({ ...direct, version: 1, changes: [] }, admin.keys, 'add', member);
+  await request('rooms', direct, admin);
+  assert.equal((await request('rooms', undefined, admin)).find(item => item.id === direct.id).peer_id, member.id);
+  await request(`rooms/${direct.id}/delete`, {}, admin, 403);
+  await request(`${path}/delete`, {}, member, 403);
+  await request(`${path}/delete`, {}, outsider, 404);
+  await request(`${path}/delete`, {}, null, 401);
+  assert.equal((await history(member)).length, 3);
+
+  await request(`${path}/members`, makeChange(await snapshot(member), member.keys, 'remove', member), member);
+  const deletionSocket = await local.dispatchFetch(`${origin}${prefix}stream`, {
+    headers: { Upgrade: 'websocket', Cookie: member.cookie, Origin: origin },
+  });
+  assert.equal(deletionSocket.status, 101);
+  deletionSocket.webSocket.accept();
+  const deleted = new Promise(resolve => deletionSocket.webSocket.addEventListener('message', event => resolve(JSON.parse(event.data)), { once: true }));
+  try {
+    await request(`${path}/delete`, {}, admin);
+    assert.equal((await deleted).room, room.id);
+  } finally { deletionSocket.webSocket.close(1000, 'Offline'); }
+  await request(`${path}/delete`, {}, admin, 404);
+  for (const user of [admin, member]) {
+    assert.deepEqual((await request('rooms', undefined, user)).map(item => item.id), [direct.id]);
+    await request(`${path}/messages`, undefined, user, 404);
+    await request(attachmentPath, undefined, user, 404);
+  }
+  await request(`${path}/messages`, stale, admin, 404);
+  await request('rooms', room, admin, 409);
 });

@@ -1,3 +1,6 @@
+export const MAX_AVATAR = 1024 * 1024;
+export const MAX_AVATAR_EDGE = 1024;
+export const AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/gif'];
 export const MAX_FILE = 8 * 1024 * 1024;
 export const MAX_MEMBERS = 48;
 export const SESSION_SECONDS = 30 * 86400;

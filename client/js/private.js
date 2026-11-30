@@ -1,5 +1,6 @@
+import fallbackAvatar from '../assets/favicon.svg';
 import { displayUsername, getProfile } from './profile.js';
-import { MAX_FILE, encode, isId, loginProof, identityProof, random, roomProof } from './private-protocol.js';
+import { MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, encode, isId, loginProof, identityProof, random, roomProof } from './private-protocol.js';
 import { ready, makeIdentity, verifiedPerson, makeChange, checkRoom, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from './private-crypto.js';
 import { THEMES } from './util.theme.js';
 
@@ -14,14 +15,50 @@ const roomLabel = (room) => room.peer_name ? displayUsername(room.peer_name, roo
 const date = (stamp) => new Date(stamp).toLocaleString('zh-CN', { hour12: false, dateStyle: 'medium', timeStyle: 'short' });
 const roomPath = (id) => `rooms/${id}`;
 let account, identity, active, enrollment, legacy, ws;
-let refreshWork, refreshAgain, retryTimer, retryDelay = 1000;
+let refreshWork, refreshAgain, avatarsPending, retryTimer, retryDelay = 1000;
+let avatars = new Map();
 let rooms = [];
+let composing = false;
+const editor = $('message');
+const menu = $('account-menu');
+const desktop = typeof window.melodyDesktopPortrait === 'string' && window.chrome?.webview;
+const desktopShown = desktop && new Promise(resolve => {
+  const splash = $('desktop-splash');
+  splash.querySelector('img').src = window.melodyDesktopPortrait;
+  splash.hidden = false;
+  document.querySelector('main').inert = true;
+  $('auth-proxy').hidden = $('proxy-settings').hidden = false;
+  const onShow = (event) => {
+    if (event.data !== 'melody:show') return;
+    desktop.removeEventListener('message', onShow);
+    resolve();
+  };
+  desktop.addEventListener('message', onShow);
+});
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
   if (text) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+function paintAvatar(image) {
+  const id = image.dataset.avatar;
+  const revision = avatars.get(id);
+  const src = revision ? `/api/private/avatars/${id}?v=${revision}` : fallbackAvatar;
+  if (image.getAttribute('src') !== src) image.src = src;
+}
+
+function avatar(id) {
+  const image = el('img', '', 'avatar');
+  image.alt = '';
+  image.dataset.avatar = id;
+  image.addEventListener('error', () => {
+    if (image.getAttribute('src') !== fallbackAvatar) image.src = fallbackAvatar;
+  });
+  paintAvatar(image);
+  return image;
 }
 
 function button(text, action, className = 'plain') {
@@ -59,7 +96,10 @@ async function api(path, body, bytes = false) {
   if (body !== undefined) {
     options.method = 'POST';
     if (body instanceof FormData) options.body = body;
-    else {
+    else if (body instanceof Blob) {
+      options.headers = { 'Content-Type': body.type };
+      options.body = body;
+    } else {
       options.headers = { 'Content-Type': 'application/json' };
       options.body = typeof body === 'string' ? body : JSON.stringify(body);
     }
@@ -113,13 +153,16 @@ function enter(profile, keys, seed) {
   enrollment = null;
   applyWallpaper(currentWallpaper());
   $('workspace').hidden = false;
-  $('account-button').textContent = nameOf(account);
-  $('account-button').setAttribute('aria-label', `我的账户 ${nameOf(account)}`);
-  $('account-button').hidden = false;
+  $('account-button').replaceChildren(avatar(account.id));
+  $('account-button').setAttribute('aria-label', `打开账户菜单：${nameOf(account)}`);
+  $('account-button').title = nameOf(account);
+  $('menu-avatar').replaceChildren(avatar(account.id));
+  $('menu-name').textContent = nameOf(account);
+  renderRooms();
   $('invites-button').hidden = !account.admin;
   tell();
   connect();
-  void refresh();
+  void refresh(true);
 }
 
 async function loginWith(seed) {
@@ -175,6 +218,7 @@ async function copy(input) {
 }
 
 function panel(title, ...content) {
+  delete $('panel').dataset.room;
   $('panel-title').textContent = title;
   $('panel-body').replaceChildren(...content);
   tell('', false, 'panel-notice');
@@ -202,8 +246,8 @@ function formFor(controls, label, onSubmit) {
 
 function showAccount() {
   const [label, fingerprint] = field('身份公钥', { value: account.id, readOnly: true });
-  panel(nameOf(account), label, button('复制身份公钥', () => copy(fingerprint)),
-    button('聊天壁纸', showWallpapers),
+  panel('我的账户', avatar(account.id), el('p', nameOf(account)), button('更换头像', showAvatar),
+    label, button('复制身份公钥', () => copy(fingerprint)),
     button('查看恢复密钥', () => {
       const [label, seed] = field('恢复密钥', { value: localStorage.getItem(seedKey), readOnly: true });
       panel('恢复密钥', el('p', '它能解密你的历史消息和附件，请保存到安全的地方。'), label, button('复制恢复密钥', () => copy(seed)));
@@ -214,6 +258,33 @@ function showAccount() {
       localStorage.removeItem(seedKey);
       location.reload();
     }, 'plain danger'));
+}
+
+function showAvatar() {
+  const preview = avatar(account.id);
+  preview.classList.add('avatar-preview');
+  const [label, input] = field('头像文件', { type: 'file', accept: AVATAR_TYPES.join(','), required: true });
+  const upload = formFor([label], '保存头像', async () => {
+    const file = input.files[0];
+    if (!file || !AVATAR_TYPES.includes(file.type)) throw new Error('请选择 JPG、PNG 或 GIF 图片');
+    if (file.size > MAX_AVATAR) throw new Error('头像文件最大 1 MiB');
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      image.src = url;
+      await image.decode();
+    } catch {
+      throw new Error('无法读取这张图片');
+    } finally { URL.revokeObjectURL(url); }
+    if (Math.max(image.naturalWidth, image.naturalHeight) > MAX_AVATAR_EDGE) throw new Error('头像最长边为 1024 像素');
+    await api('avatars', file);
+    await refresh(true);
+    if (input.isConnected && $('panel').open) {
+      showAccount();
+      tell('头像已更新');
+    }
+  });
+  panel('更换头像', preview, el('p', '支持 JPG、PNG 和 GIF，最大 1 MiB，最长边 1024 像素。头像对已登录用户可见。'), upload, button('返回我的账户', showAccount));
 }
 
 function currentWallpaper() {
@@ -245,7 +316,7 @@ function showWallpapers() {
     if (wallpaper.src) tile.append(Object.assign(el('img'), { alt: '', src: wallpaper.src }));
     list.append(tile);
   }
-  panel('聊天壁纸', list, button('返回我的账户', showAccount));
+  panel('聊天壁纸', list);
 }
 
 function showApproval() {
@@ -311,22 +382,54 @@ async function peopleInput(except) {
   return [label, () => people.find(person => person.id === select.value)];
 }
 
-async function newRoom(kind) {
-  let label, input, selected;
-  if (kind === 'group') [label, input] = field('群名称', { required: true, maxLength: 40 });
-  else [label, selected] = await peopleInput([account.id]);
-  const title = kind === 'group' ? '创建群聊' : '新建私聊';
-  panel(title, formFor([label], title, async () => {
-    const person = selected?.();
-    const name = input ? input.value.trim() : person?.name;
-    if (!name) throw new Error('请填写会话信息');
-    const room = { id: `${account.id}.${crypto.randomUUID()}`, owner: account.id, name, kind, version: 1, changes: [] };
-    room.signature = identity.sign(roomProof(room));
-    if (person) room.change = makeChange(room, identity, 'add', person);
-    const { id } = await api('rooms', room);
-    $('panel').close();
-    openRoom(id);
-  }));
+async function createRoom(name, person) {
+  if (!name) throw new Error('请输入群名称');
+  const room = { id: `${account.id}.${crypto.randomUUID()}`, owner: account.id, name, kind: person ? 'direct' : 'group', version: 1, changes: [] };
+  room.signature = identity.sign(roomProof(room));
+  if (person) room.change = makeChange(room, identity, 'add', person);
+  return (await api('rooms', room)).id;
+}
+
+function newGroup() {
+  const [label, input] = field('群名称', { required: true, maxLength: 40 });
+  const form = formFor([label], '创建群聊', async () => {
+    const id = await createRoom(input.value.trim());
+    if (form.isConnected && $('panel').open) {
+      $('panel').close();
+      openRoom(id);
+    }
+    void refresh();
+  });
+  panel('创建群聊', form);
+  input.focus();
+}
+
+async function showContacts() {
+  const loading = el('p', '正在加载联系人…');
+  panel('联系人', loading);
+  const people = (await api('people')).filter(person => person.id !== account.id).map(checkPerson);
+  if (!loading.isConnected || !$('panel').open) return;
+  if (!people.length) {
+    loading.textContent = '还没有其他联系人。';
+    return;
+  }
+  const list = el('ul', '', 'panel-list contacts');
+  for (const person of people) {
+    const row = el('li');
+    const contact = button('', async () => {
+      const existing = rooms.find(room => room.kind === 'direct' && room.peer_id === person.id);
+      const id = existing?.id ?? await createRoom(person.name, person);
+      if (contact.isConnected && $('panel').open) {
+        $('panel').close();
+        openRoom(id);
+      }
+      void refresh();
+    });
+    contact.append(avatar(person.id), el('strong', nameOf(person)));
+    row.append(contact);
+    list.append(row);
+  }
+  loading.replaceWith(list);
 }
 
 async function showMembers() {
@@ -338,14 +441,14 @@ async function showMembers() {
   const update = async (action, target) => {
     if (action === 'remove' && !confirm(target.id === account.id ? '退出后仍可查看已收到的历史。确定退出？' : `从群聊移除 ${nameOf(target)}？`)) return;
     await api(`${roomPath(room.id)}/members`, makeChange(room, identity, action, target));
-    $('panel').close();
+    if ($('panel').dataset.room === room.id) $('panel').close();
     void refresh();
   };
   for (const person of room.members) {
     const row = el('li');
     const label = el('span', nameOf(person) + (person.id === room.owner ? ' · 群主' : ''));
     label.title = person.id;
-    row.append(label);
+    row.append(avatar(person.id), label);
     if (person.id !== room.owner && room.owner === account.id) row.append(button('移除', () => update('remove', person), 'plain danger'));
     list.append(row);
   }
@@ -356,26 +459,65 @@ async function showMembers() {
       const person = selected();
       if (person) return update('add', person);
     }));
+    controls.push(button('删除群聊…', () => confirmDeleteGroup(room, view), 'plain danger'));
   } else if (room.active) {
     controls.push(button('退出群聊', () => update('remove', account), 'plain danger'));
   }
-  if (active === view) panel('群成员', ...controls);
+  if (active === view) {
+    panel('群聊操作', ...controls);
+    $('panel').dataset.room = room.id;
+  }
+}
+
+function confirmDeleteGroup(room, view) {
+  panel('删除群聊', el('p', `确定删除「${room.name}」？所有成员都会失去此群聊及服务端保存的历史消息和附件。此操作无法撤销。`),
+    button('永久删除群聊', async () => {
+      try { await api(`${roomPath(room.id)}/delete`, {}); }
+      catch (error) { if (error.status !== 404) throw error; }
+      closeDeletedRoom(view);
+      void refresh();
+    }, 'destructive'), button('取消', showMembers));
+  $('panel').dataset.room = room.id;
+  $('panel-body').lastElementChild.focus();
+}
+
+function closeDeletedRoom(view) {
+  if (active !== view) return;
+  rooms = rooms.filter(room => room.id !== view.id);
+  if ($('panel').dataset.room === view.id) $('panel').close();
+  openRoom(null);
+  $('rooms-search').focus();
+  tell('此群聊已删除', false, 'notice');
 }
 
 function renderRooms() {
   const listNode = $('room-list');
-  const key = JSON.stringify([rooms.map(({ id, active }) => [id, active]), active?.id]);
+  const query = $('rooms-search').value.trim().toLocaleLowerCase();
+  const visibleRooms = rooms.filter(room => roomLabel(room).toLocaleLowerCase().includes(query));
+  const key = JSON.stringify([query, visibleRooms.map(room => [room.id, roomLabel(room), room.active, room.peer_id]), active?.id]);
   if (listNode.dataset.key === key) return;
-  const list = rooms.map((room) => {
+  const list = visibleRooms.map(room => {
     const item = el('li');
     const node = button('', () => openRoom(room.id), 'room-item');
-    node.append(el('strong', roomLabel(room)), el('small', room.active ? room.kind === 'direct' ? '私聊' : '群聊' : '已退出 · 可查看历史'));
+    const picture = room.peer_id ? avatar(room.peer_id) : el('span', Array.from(room.name)[0], 'avatar room-avatar');
+    picture.setAttribute('aria-hidden', 'true');
+    const text = el('span', '', 'room-item-text');
+    const kind = room.kind === 'direct' ? '私聊' : '群聊';
+    text.append(el('strong', roomLabel(room)), el('small', room.active ? kind : '已退出 · 可查看历史'));
+    node.append(picture, text);
     if (active?.id === room.id) node.setAttribute('aria-current', 'true');
     item.append(node);
     return item;
   });
   listNode.dataset.key = key;
   listNode.replaceChildren(...list);
+  $('room-list-empty').hidden = visibleRooms.length > 0;
+  $('room-list-empty').textContent = query ? '没有匹配的会话' : '还没有会话';
+}
+
+function setMembers(open) {
+  $('room-members').hidden = !open;
+  $('members-button').setAttribute('aria-expanded', String(open));
 }
 
 function openRoom(id) {
@@ -387,14 +529,18 @@ function openRoom(id) {
   $('messages').replaceChildren();
   $('older').hidden = true;
   $('compose').reset();
+  setEmojiMenu(false);
   $('compose').hidden = true;
   $('members-button').hidden = true;
-  $('room-members').hidden = true;
+  setMembers(false);
   $('room-paused').hidden = true;
   $('room-info').textContent = '';
   $('room-name').textContent = id ? roomLabel(rooms.find(room => room.id === id) || { name: '会话' }) : '';
   renderRooms();
-  if (id) void refresh();
+  if (id) {
+    $('room-name').focus();
+    void refresh();
+  }
 }
 
 async function saveAttachment(room, message, name) {
@@ -414,7 +560,7 @@ function bubble(room, message) {
     checkPerson({ ...message, id: message.sender });
     const contents = openMessage(room, identity, message);
     const meta = el('header');
-    meta.append(el('strong', displayUsername(message.name, message.tag)), el('time', date(message.created)));
+    meta.append(avatar(message.sender), el('strong', displayUsername(message.name, message.tag)), el('time', date(message.created)));
     item.append(meta);
     if (contents.text) item.append(el('p', contents.text));
     if (message.file) item.append(button(`下载 ${contents.attachment.name}`, () => saveAttachment(room, message, contents.attachment.name)));
@@ -446,33 +592,54 @@ async function getHistory(view, before = false) {
   return catchUp;
 }
 
-function refresh() {
+function refresh(syncAvatars = false) {
   if (!account) return;
   refreshAgain = true;
+  avatarsPending ||= syncAvatars;
   if (refreshWork) return refreshWork;
   refreshWork = (async () => {
     while (refreshAgain) {
       refreshAgain = false;
       const view = active;
+      const loadingAvatars = avatarsPending ? api('avatars').catch(() => null) : null;
+      avatarsPending = false;
       rooms = await api('rooms');
+      const directory = await loadingAvatars;
+      if (Array.isArray(directory)) {
+        avatars = new Map(directory.filter(({ account, revision }) => isId(account) && isId(revision)).map(({ account, revision }) => [account, revision]));
+        document.querySelectorAll('img[data-avatar]').forEach(paintAvatar);
+      }
       renderRooms();
       if (!view || view !== active) continue;
-      const room = await getRoom(view.id);
-      if (view !== active) continue;
-      const peer = room.kind === 'direct' && room.members.find(person => person.id !== account.id);
-      $('room-name').textContent = peer ? nameOf(peer) : room.name;
-      $('room-info').textContent = room.active ? room.kind === 'group' ? `${room.members.length} 位成员` : '私聊' : '已退出';
-      const hideMembers = !room.active || room.kind !== 'group';
-      $('members-button').hidden = hideMembers;
-      if (!hideMembers && view.rosterVersion !== room.version) {
-        $('member-list').replaceChildren(...room.members.map(person => el('li', nameOf(person))));
-        view.rosterVersion = room.version;
+      if (!rooms.some(room => room.id === view.id)) {
+        closeDeletedRoom(view);
+        continue;
       }
-      $('room-members').hidden = hideMembers;
-      const writable = room.active && (room.kind !== 'direct' || room.members.length === 2);
-      $('compose').hidden = !writable;
-      $('room-paused').hidden = writable;
-      while (await getHistory(view)) { /* Read up to the current message cursor. */ }
+      try {
+        const room = await getRoom(view.id);
+        if (view !== active) continue;
+        const peer = room.kind === 'direct' && room.members.find(person => person.id !== account.id);
+        $('room-name').textContent = peer ? nameOf(peer) : room.name;
+        $('room-info').textContent = room.active ? room.kind === 'group' ? `${room.members.length} 位成员` : '私聊' : '已退出';
+        const hideMembers = !room.active || room.kind !== 'group';
+        $('members-button').hidden = hideMembers;
+        if (hideMembers) setMembers(false);
+        else if (view.rosterVersion !== room.version) {
+          $('member-list').replaceChildren(...room.members.map(person => {
+            const item = el('li');
+            item.append(avatar(person.id), el('span', nameOf(person)));
+            return item;
+          }));
+            view.rosterVersion = room.version;
+        }
+        const writable = room.active && (room.kind !== 'direct' || room.members.length === 2);
+        $('compose').hidden = !writable;
+        $('room-paused').hidden = writable;
+        while (await getHistory(view)) { /* Read up to the current message cursor. */ }
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        closeDeletedRoom(view);
+      }
     }
   })().catch(async (error) => {
     if (error.status === 401 && localStorage.getItem(seedKey)) {
@@ -490,15 +657,84 @@ function connect() {
   const url = new URL('/api/private/stream', location.origin);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(url);
-  ws.addEventListener('open', () => { retryDelay = 1000; void refresh(); });
-  ws.addEventListener('message', () => { void refresh(); });
+  ws.addEventListener('open', () => { retryDelay = 1000; void refresh(true); });
+  ws.addEventListener('message', (event) => { void refresh(JSON.parse(event.data).avatar === true); });
   ws.addEventListener('close', () => {
     retryTimer = setTimeout(connect, retryDelay);
     retryDelay = Math.min(retryDelay * 2, 30_000);
   });
 }
 
-onForm($('compose'), async () => {
+const composer = $('compose');
+const attachmentInput = composer.elements.attachment;
+const emojiButton = $('emoji-button');
+const emojiMenu = $('emoji-menu');
+
+function setEmojiMenu(open, focus) {
+  emojiMenu.hidden = !open;
+  emojiButton.setAttribute('aria-expanded', String(open));
+  if (open) emojiMenu.querySelector('button').focus();
+  else if (focus) focus.focus();
+}
+
+// shortcut: a local set of commonly used emoji; add a bundled Unicode library if full search is needed.
+for (const [label, choices] of [
+  ['表情', '😀 😃 😄 😁 😆 😅 😂 🤣 🙂 🙃 😉 😊 🥰 😍 🤩 😘 😋 😜 🤔 🫢 🤭 😶 😏 😒 🙄 😬 😴 😎 🤓 😮 🥺 😢 😭 😤 😡 🤯 😱 🤗 🫠'],
+  ['手势和爱心', '👍 👎 👌 ✌️ 🤞 🤟 🤝 👋 🙌 👏 🙏 💪 🤘 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 💕'],
+  ['庆祝和日常', '🎉 🎊 🎂 🎁 🎈 🎆 ✨ ⭐ 🔥 💯 ✅ 💡 📌 🚀 🎵 🎮 ☕ 🍵 🍺 🍕 🍜 🍰 🍓 🍉'],
+  ['动物和天气', '🐱 🐶 🐻 🐼 🐰 🦊 🐹 🐸 🐣 🐈 🐾 🌻 🌸 🌷 🍀 🌈 ☀️ ☁️ 🌙 ✨ ❄️ ☔'],
+]) {
+  const group = el('section', '', 'emoji-section');
+  const grid = el('div', '', 'emoji-grid');
+  for (const symbol of choices.split(' ')) {
+    grid.append(button(symbol, () => {
+      const { value, selectionStart, selectionEnd, maxLength } = editor;
+      if (value.length - (selectionEnd - selectionStart) + symbol.length > maxLength) return;
+      editor.setRangeText(symbol, selectionStart, selectionEnd, 'end');
+      setEmojiMenu(false, editor);
+    }, 'plain'));
+  }
+  group.append(el('h3', label), grid);
+  emojiMenu.append(group);
+}
+emojiButton.addEventListener('click', () => setEmojiMenu(emojiMenu.hidden));
+emojiMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    setEmojiMenu(false, emojiButton);
+  } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && event.target.matches('button')) {
+    event.preventDefault();
+    const buttons = Array.from(event.target.parentElement.children);
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -8, ArrowDown: 8 }[event.key];
+    buttons[buttons.indexOf(event.target) + step]?.focus();
+  }
+});
+document.addEventListener('pointerdown', event => {
+  if (!emojiMenu.hidden && !emojiMenu.contains(event.target) && !emojiButton.contains(event.target)) setEmojiMenu(false);
+});
+editor.addEventListener('compositionstart', () => { composing = true; });
+editor.addEventListener('compositionend', () => { composing = false; });
+editor.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+      composing || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) composer.requestSubmit();
+});
+
+function showAttachment() {
+  const file = attachmentInput.files[0];
+  $('attachment-name').textContent = file?.name ?? '';
+  $('attachment-meta').hidden = !file;
+}
+attachmentInput.addEventListener('change', showAttachment);
+composer.addEventListener('reset', () => queueMicrotask(showAttachment));
+$('clear-attachment').addEventListener('click', () => {
+  attachmentInput.value = '';
+  showAttachment();
+  editor.focus();
+});
+
+onForm(composer, async () => {
   const view = active;
   if (!view) return;
   const { message, attachment } = $('compose').elements;
@@ -523,15 +759,41 @@ onForm($('compose'), async () => {
   void refresh();
 });
 $('older').addEventListener('click', () => run($('older'), () => active && getHistory(active, true)));
-$('account-button').addEventListener('click', showAccount);
-$('invites-button').addEventListener('click', () => run($('invites-button'), () => showInvites()));
-$('new-group').addEventListener('click', () => run($('new-group'), () => newRoom('group')));
-$('new-dm').addEventListener('click', () => run($('new-dm'), () => newRoom('direct')));
-$('members-button').addEventListener('click', () => run($('members-button'), showMembers));
-$('back').addEventListener('click', () => openRoom(null));
-window.addEventListener('online', () => { connect(); void refresh(); });
+$('rooms-search').addEventListener('input', renderRooms);
+$('account-button').addEventListener('click', () => {
+  menu.showModal();
+  $('account-button').setAttribute('aria-expanded', 'true');
+});
+menu.addEventListener('close', () => $('account-button').setAttribute('aria-expanded', 'false'));
+menu.addEventListener('click', event => {
+  if (event.target === menu && event.clientX >= menu.getBoundingClientRect().right) menu.close();
+});
+for (const [id, action] of Object.entries({
+  'menu-profile': showAccount, 'profile-settings': showAccount, 'wallpaper-settings': showWallpapers,
+  'new-group': newGroup, 'new-dm': showContacts, 'invites-button': () => showInvites(),
+})) {
+  $(id).addEventListener('click', () => {
+    menu.close();
+    void run($(id), action);
+  });
+}
+$('members-button').addEventListener('click', () => {
+  const opening = $('room-members').hidden;
+  setMembers(opening);
+  if (opening) $('members-close').focus();
+});
+$('members-close').addEventListener('click', () => {
+  setMembers(false);
+  $('members-button').focus();
+});
+$('manage-members').addEventListener('click', () => run($('manage-members'), showMembers));
+$('back').addEventListener('click', () => {
+  openRoom(null);
+  $('rooms-search').focus();
+});
+window.addEventListener('online', () => { connect(); void refresh(true); });
 window.addEventListener('storage', (event) => { if (event.key === seedKey && account) location.reload(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); void refresh(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); void refresh(true); } });
 setInterval(() => { if (!document.hidden) void refresh(); }, 30_000);
 
 function takeInvite() {
@@ -580,4 +842,11 @@ start().catch(error => {
   tell(error.message || '无法加载聊天服务', true, 'notice');
   showAuth(invite ? 'register' : 'login');
   $('auth').querySelector('nav').hidden = false;
+}).finally(async () => {
+  if (!desktopShown) return;
+  await desktopShown;
+  requestAnimationFrame(() => {
+    $('desktop-splash').classList.add('leaving');
+    document.querySelector('main').inert = false;
+  });
 });

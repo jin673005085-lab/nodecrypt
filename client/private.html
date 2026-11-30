@@ -47,25 +47,26 @@
         <button type="button" data-copy="pair-code" class="plain">复制配对码</button>
         <button type="submit">完成登录</button>
       </form>
+      <a id="auth-proxy" class="proxy-link" href="/_desktop/proxy-settings" hidden>网络代理</a>
     </section>
     <section id="workspace" aria-label="聊天" hidden>
+      <img id="conversation-wallpaper" alt="" hidden>
       <aside class="sidebar" aria-label="账户和会话">
         <header class="side-profile">
-          <img src="./assets/favicon.svg" width="36" height="36" alt="">
-          <button id="account-button" class="plain" type="button" hidden></button>
-          <button id="invites-button" class="plain" type="button" hidden>邀请码</button>
+          <button id="account-button" class="plain" type="button" aria-controls="account-menu" aria-haspopup="dialog" aria-expanded="false"></button>
+          <label class="screen-reader" for="rooms-search">搜索会话</label>
+          <input id="rooms-search" type="search" placeholder="搜索会话" autocomplete="off">
         </header>
-        <div class="side-top actions"><button id="new-group" type="button">建群</button><button id="new-dm" type="button" class="plain">私聊</button></div>
         <ul id="room-list" aria-label="会话列表"></ul>
+        <p id="room-list-empty" class="list-empty" hidden></p>
       </aside>
       <article class="conversation" aria-label="当前会话">
-        <img id="conversation-wallpaper" alt="" hidden>
-        <div id="empty-room" class="empty"><p>选择会话，或创建一个新群。</p></div>
+        <div id="empty-room" class="empty"><p>选择一个会话</p></div>
         <div id="room-view" hidden>
           <header class="room-header">
             <button id="back" type="button" class="plain">返回</button>
-            <div class="room-heading"><h2 id="room-name"></h2><p id="room-info"></p></div>
-            <button id="members-button" type="button" class="plain" hidden>成员</button>
+            <div class="room-heading"><h2 id="room-name" tabindex="-1"></h2><p id="room-info"></p></div>
+            <button id="members-button" type="button" class="plain" aria-controls="room-members" aria-expanded="false" hidden>成员</button>
           </header>
           <div id="timeline" tabindex="0" role="region" aria-label="消息历史">
             <p class="older"><button id="older" type="button" class="plain" hidden>加载更早消息</button></p>
@@ -74,10 +75,18 @@
           <p id="room-paused" hidden>你仍可查看曾经收到的消息和附件。</p>
           <form id="compose" hidden>
             <div class="compose-box">
-              <label class="screen-reader" for="message">消息</label><textarea id="message" name="message" placeholder="写消息…" maxlength="2000" rows="1"></textarea>
-              <label class="file-picker"><span class="screen-reader">添加附件</span><input name="attachment" type="file"></label>
+              <button id="emoji-button" type="button" class="plain icon-button" aria-label="选择表情" aria-controls="emoji-menu" aria-expanded="false" title="表情">
+                <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 13.5a3.8 3.8 0 0 0 7 0M9 9h.01M15 9h.01"/></svg>
+              </button>
+              <div id="emoji-menu" role="group" aria-label="表情" hidden></div>
+              <label class="screen-reader" for="message">消息</label><textarea id="message" name="message" placeholder="写消息…" maxlength="2000" rows="1" enterkeyhint="send" title="Enter 发送，Shift+Enter 换行"></textarea>
+              <label class="file-picker icon-button" title="添加附件">
+                <span class="screen-reader">添加附件</span><input name="attachment" type="file">
+                <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m8 13 6.5-6.5a2.5 2.5 0 0 1 3.5 3.5l-8 8a4 4 0 0 1-5.7-5.7l8-8M8 13a1.5 1.5 0 0 0 2.1 2.1l5.4-5.4"/></svg>
+              </label>
+              <span id="attachment-meta" class="attachment-meta" hidden><output id="attachment-name"></output><button id="clear-attachment" type="button" class="plain icon-button" aria-label="移除附件">×</button></span>
             </div>
-            <button type="submit" aria-label="发送">
+            <button type="submit" aria-label="发送" title="Enter 发送">
               <svg viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true">
                 <path d="M15.964.686a.5.5 0 0 0-.65-.65L.767 5.855H.766l-.452.18a.5.5 0 0 0-.082.887l.41.26.001.002 4.995 3.178 3.178 4.995.002.002.26.41a.5.5 0 0 0 .886-.083zm-1.833 1.89L6.637 10.07l-.215-.338a.5.5 0 0 0-.154-.154l-.338-.215 7.494-7.494 1.178-.471z"/>
               </svg>
@@ -86,11 +95,33 @@
         </div>
       </article>
       <aside id="room-members" class="members-panel" aria-labelledby="members-title" hidden>
-        <h2 id="members-title">群成员</h2>
+        <header class="members-heading">
+          <h2 id="members-title">群成员</h2>
+          <button id="members-close" type="button" class="plain" aria-label="收起群成员">×</button>
+        </header>
         <ul id="member-list"></ul>
+        <footer><button id="manage-members" type="button" class="plain">群聊操作</button></footer>
       </aside>
     </section>
   </main>
+  <div id="desktop-splash" aria-hidden="true" hidden><img width="80" height="80" alt=""></div>
+  <dialog id="account-menu" aria-labelledby="menu-name">
+    <header class="drawer-header">
+      <button id="menu-profile" type="button" class="plain" title="我的账户">
+        <span id="menu-avatar"></span><strong id="menu-name"></strong>
+      </button>
+      <form method="dialog"><button type="submit" class="plain icon-button" aria-label="关闭菜单">×</button></form>
+    </header>
+    <div class="drawer-actions">
+      <button id="profile-settings" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/></svg>我的账户</button>
+      <button id="new-group" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a3 3 0 0 1 0 6m0 4a4 4 0 0 1 4 4v2"/></svg>创建群聊</button>
+      <button id="new-dm" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 7h4m-4 5h4m-4 5h4m3-1a3 3 0 0 1 6 0"/><circle cx="13" cy="9" r="1.8"/></svg>联系人</button>
+      <hr>
+      <button id="wallpaper-settings" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><path d="m5 18 5-5 3 3 4-5 4 5"/></svg>聊天壁纸</button>
+      <a id="proxy-settings" class="drawer-link" href="/_desktop/proxy-settings" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6.5 13a8.5 8.5 0 0 1 11 0M10 17a3 3 0 0 1 4 0m-2 3h.01"/></svg>网络代理</a>
+      <button id="invites-button" class="plain" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邀请码</button>
+    </div>
+  </dialog>
   <dialog id="panel" aria-labelledby="panel-title">
     <header><h2 id="panel-title"></h2><form method="dialog"><button type="submit" class="plain" aria-label="关闭">关闭</button></form></header>
     <p id="panel-notice" role="status" hidden></p>

@@ -352,6 +352,7 @@ function openRoom(id) {
   $('compose').reset();
   $('compose').hidden = true;
   $('members-button').hidden = true;
+  $('room-members').hidden = true;
   $('room-paused').hidden = true;
   $('room-info').textContent = '';
   $('room-name').textContent = id ? roomLabel(rooms.find(room => room.id === id) || { name: '会话' }) : '';
@@ -424,7 +425,13 @@ function refresh() {
       const peer = room.kind === 'direct' && room.members.find(person => person.id !== account.id);
       $('room-name').textContent = peer ? nameOf(peer) : room.name;
       $('room-info').textContent = room.active ? room.kind === 'group' ? `${room.members.length} 位成员` : '私聊' : '已退出';
-      $('members-button').hidden = !room.active || room.kind !== 'group';
+      const hideMembers = !room.active || room.kind !== 'group';
+      $('members-button').hidden = hideMembers;
+      if (!hideMembers && view.rosterVersion !== room.version) {
+        $('member-list').replaceChildren(...room.members.map(person => el('li', nameOf(person))));
+        view.rosterVersion = room.version;
+      }
+      $('room-members').hidden = hideMembers;
       const writable = room.active && (room.kind !== 'direct' || room.members.length === 2);
       $('compose').hidden = !writable;
       $('room-paused').hidden = writable;

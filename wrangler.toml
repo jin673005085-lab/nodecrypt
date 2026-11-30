@@ -6,15 +6,20 @@ compatibility_flags = ["nodejs_compat"]
 # 配置静态资源
 [assets]
 directory = "./dist"
-not_found_handling = "single-page-application"
+html_handling = "none"
 run_worker_first = true
 binding = "ASSETS"
 
 [durable_objects]
 bindings = [
-  { name = "CHAT_ROOM", class_name = "ChatRoom" }
+  { name = "CHAT_ROOM", class_name = "ChatRoom" },
+  { name = "PRIVATE_CHAT", class_name = "PrivateChat" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ChatRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["PrivateChat"]

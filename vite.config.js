@@ -39,7 +39,7 @@ export default defineConfig({
 		// Rollup 选项
 		rollupOptions: {			// Input file
 			// 输入文件
-			input: 'client/index.html',
+			input: ['client/index.html', 'client/private.html'],
 			// Output options
 			// 输出选项
 			output: {
@@ -47,6 +47,7 @@ export default defineConfig({
 				// 手动分块
 				manualChunks: (id) => {
 					if (id.includes('node_modules')) {
+						if (/[/\\]libsodium(?:-wrappers)?[/\\]/.test(id)) return 'private-crypto';
 						if (/aes-js|elliptic|js-chacha20|js-sha256/.test(id)) {
 							return 'crypto-libs'
 						}

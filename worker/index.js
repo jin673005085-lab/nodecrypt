@@ -1,28 +1,49 @@
 import { createHash } from 'node:crypto';
+import { isId } from '../client/js/private-protocol.js';
+export { PrivateChat } from './private-chat.js';
 import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, isObject, getTime } from './utils.js';
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env) {
     const url = new URL(request.url);
+    const privateChat = env.PRIVATE_CHAT.get(env.PRIVATE_CHAT.idFromName('melody-chat'));
+    if (url.pathname.startsWith('/api/private/')) return privateChat.fetch(request);
+    if (url.pathname.startsWith('/internal/')) return new Response(null, { status: 404 });
 
-    // 处理WebSocket请求
-    const upgradeHeader = request.headers.get('Upgrade');
-    if (upgradeHeader && upgradeHeader === 'websocket') {
-      const id = env.CHAT_ROOM.idFromName('chat-room');
-      const stub = env.CHAT_ROOM.get(id);
-      return stub.fetch(request);
+    const oldRoomLink = url.pathname === '/' && url.searchParams.has('r');
+    const legacy = oldRoomLink || url.pathname === '/legacy' || url.pathname === '/legacy/';
+    const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
+    if (legacy || websocket) {
+      if (websocket && request.headers.get('Origin') !== url.origin) return new Response(null, { status: 403 });
+      const session = await privateChat.fetch(new URL('/api/private/me', url).href, { headers: { Cookie: request.headers.get('Cookie') || '' } });
+      if (!session.ok) return legacy ? Response.redirect(new URL('/', url), 302) : new Response(null, { status: session.status });
+      if (websocket) return env.CHAT_ROOM.get(env.CHAT_ROOM.idFromName('chat-room')).fetch(request);
+      if (oldRoomLink || url.pathname === '/legacy/') return Response.redirect(new URL(`/legacy${url.search}`, url), 302);
+      return page(env, url, '/index.html', true);
     }
+    if (['/', '/index.html', '/private.html'].includes(url.pathname)) return page(env, url, '/private.html');
 
-    // 处理API请求
-    if (url.pathname.startsWith('/api/')) {
-      // ...API 逻辑...
-      return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
-    }
+    if (url.pathname.startsWith('/api/')) return Response.json({ error: '未找到请求' }, { status: 404 });
 
     // 其余全部交给 ASSETS 处理（自动支持 hash 文件名和 SPA fallback）
     return env.ASSETS.fetch(request);
   }
 };
+
+async function page(env, url, path, legacy = false) {
+  const asset = await env.ASSETS.fetch(new URL(path, url).href);
+  const response = new Response(asset.body, asset);
+  response.headers.set('Cache-Control', 'no-store');
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set('Content-Security-Policy', [
+    "default-src 'self'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
+    legacy ? "script-src 'self'" : "script-src 'self' 'wasm-unsafe-eval'",
+    legacy ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'", "img-src 'self' data: blob:",
+    `connect-src 'self' ${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}${legacy ? ' https://cdn.jsdelivr.net' : ''}`,
+  ].join('; '));
+  return response;
+}
 
 export class ChatRoom {  constructor(state, env) {
     this.state = state;
@@ -108,6 +129,17 @@ export class ChatRoom {  constructor(state, env) {
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.hostname === 'melody.internal' && url.pathname === '/internal/private-profile' && request.method === 'POST') {
+      const { id, legacy } = await request.json();
+      if (!isId(id)) return new Response(null, { status: 400 });
+      const sql = this.profileStorage();
+      if (typeof legacy === 'string' && /^[0-9a-f]{64}$/.test(legacy)) {
+        const tag = sql.exec('SELECT tag FROM profiles WHERE token_hash = ?', this.profileHash(legacy)).toArray()[0];
+        if (tag) return Response.json(tag);
+      }
+      return Response.json({ tag: this.tagForHash(`private:${id}`) });
+    }
     // Check for WebSocket upgrade
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
@@ -293,9 +325,19 @@ export class ChatRoom {  constructor(state, env) {
     if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) {
       throw new Error('Invalid profile credential');
     }
-    const hash = createHash('sha256').update(token).digest('hex');
+    return this.tagForHash(this.profileHash(token));
+  }
+
+  profileHash(token) { return createHash('sha256').update(token).digest('hex'); }
+
+  profileStorage() {
     const sql = this.state.storage.sql;
     sql.exec('CREATE TABLE IF NOT EXISTS profiles (tag INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE)');
+    return sql;
+  }
+
+  tagForHash(hash) {
+    const sql = this.profileStorage();
     return this.state.storage.transactionSync(() => {
       sql.exec('INSERT INTO profiles (token_hash) VALUES (?) ON CONFLICT (token_hash) DO NOTHING', hash);
       return sql.exec('SELECT tag FROM profiles WHERE token_hash = ?', hash).one().tag;

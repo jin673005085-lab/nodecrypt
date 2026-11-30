@@ -2,6 +2,12 @@
 
 🌐 **[中文版 README](README.md)**
 
+## Melody Chat persistent mode
+
+On a Cloudflare deployment of this fork, the home page uses invite-only accounts. Set the `MELODY_SETUP_HASH` Worker secret to the base64url SHA-256 of a randomly generated 32-byte base64url setup code. The site owner uses the original code to enroll the first administrator.
+
+Keep your recovery key to restore your identity and encrypted history on another device. A signed-in device can also approve a new device. Group members can read messages sent to them while they belonged to the group, including after leaving. Groups support up to 48 members and individual attachments up to 8 MiB. The signed-in home page links to the original temporary rooms. The documentation below describes those original rooms and the Docker version.
+
 ## 🚀 Deployment Instructions
 
 ### Method 1: One-Click Deploy to Cloudflare Workers

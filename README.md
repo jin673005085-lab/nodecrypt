@@ -2,6 +2,14 @@
 
 🌐 **[English README](README_EN.md)**
 
+## Melody Chat 持久会话
+
+此 fork 的 Cloudflare 主页使用邀请注册。首次部署后，用 `npx wrangler secret put MELODY_SETUP_HASH` 添加开通码字符串的 SHA-256（base64url），再由站点所有者在首页开通首位管理员。可以用 `node -e "const c=require('node:crypto');const code=c.randomBytes(32).toString('base64url');console.log(code);console.log(c.createHash('sha256').update(code).digest('base64url'))"` 在本地生成开通码和对应的哈希。妥善保管原始开通码，Secret 只填写第二行的哈希。
+
+管理员从页面右上角发出一次性邀请。注册时保存恢复密钥，换设备用密钥登录或请已登录的设备批准。账户、成员关系和加密后的消息、附件存在 Cloudflare Durable Objects。群成员可查看自己在群期间收到的历史。离开群聊后仍可阅读以前收到的内容。每群最多 48 人，单个附件最大 8 MiB。恢复历史依赖恢复密钥或仍登录的设备。
+
+首页的「旧版临时房间」保留浏览器中原有的房间。以下文档介绍旧版 NodeCrypt 模式，也适用于 Docker 版本。
+
 ## 🚀 部署说明
 
 ### 一键部署到 Cloudflare Workers

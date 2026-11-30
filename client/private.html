@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#edf3fa">
+  <title>Melody Chat</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./css/private.css">
+  <script type="module" src="./js/private.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Melody Chat 首页"><span aria-hidden="true">M</span> Melody Chat</a>
+    <button id="account-button" class="plain" type="button" hidden></button>
+    <button id="invites-button" class="plain" type="button" hidden>邀请码</button>
+  </header>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+  <main>
+    <section id="auth" class="auth" aria-label="账户">
+      <nav class="tabs" aria-label="进入 Melody Chat" hidden>
+        <button type="button" data-auth="register" aria-pressed="false">邀请注册</button>
+        <button type="button" data-auth="login" aria-pressed="false">密钥登录</button>
+        <button type="button" data-auth="pair" aria-pressed="false">设备配对</button>
+      </nav>
+      <form id="register" hidden>
+        <h1 id="register-title">邀请注册</h1>
+        <label>昵称<input name="nickname" autocomplete="nickname" maxlength="24" required></label>
+        <label><span id="enrollment-label">邀请码</span><input name="code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+        <label id="legacy-profile" class="check" hidden><input type="checkbox" name="legacy" checked><span></span></label>
+        <button type="submit">生成恢复密钥</button>
+      </form>
+      <form id="backup" hidden>
+        <h1>保存恢复密钥</h1>
+        <p>换设备时用它登录，找回身份和历史。能拿到这串密钥的人也能读取你的聊天。</p>
+        <label>恢复密钥<input id="new-seed" readonly spellcheck="false" autocomplete="off"></label>
+        <button type="button" data-copy="new-seed" class="plain">复制恢复密钥</button>
+        <label class="check"><input type="checkbox" required>我已把恢复密钥保存到安全的地方</label>
+        <div class="actions"><button type="submit">确认并创建账户</button><button id="edit-register" type="button" class="plain">返回修改</button></div>
+      </form>
+      <form id="login" hidden>
+        <h1>密钥登录</h1>
+        <label>恢复密钥<input name="seed" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+        <button type="submit">登录</button>
+      </form>
+      <form id="pair" hidden>
+        <h1>设备配对</h1>
+        <p>把下方配对码给你已登录的设备。在旧设备打开「我的账户」，选「批准新设备」，然后回到这里完成登录。</p>
+        <label>配对码<input id="pair-code" readonly spellcheck="false"></label>
+        <button type="button" data-copy="pair-code" class="plain">复制配对码</button>
+        <button type="submit">完成登录</button>
+      </form>
+    </section>
+    <section id="workspace" aria-label="聊天" hidden>
+      <aside class="sidebar">
+        <div class="side-top">
+          <h1>聊天</h1>
+          <div class="actions"><button id="new-group" type="button">建群</button><button id="new-dm" type="button" class="plain">私聊</button></div>
+        </div>
+        <ul id="room-list" aria-label="会话列表"></ul>
+        <a id="legacy-link" href="/legacy">旧版临时房间</a>
+      </aside>
+      <article class="conversation" aria-label="当前会话">
+        <div id="empty-room" class="empty"><p>选择会话，或创建一个新群。</p></div>
+        <div id="room-view" hidden>
+          <header class="room-header">
+            <button id="back" type="button" class="plain">返回</button>
+            <div class="room-heading"><h2 id="room-name"></h2><p id="room-info"></p></div>
+            <button id="members-button" type="button" class="plain" hidden>成员</button>
+          </header>
+          <div id="timeline" tabindex="0" role="region" aria-label="消息历史">
+            <p class="older"><button id="older" type="button" class="plain" hidden>加载更早消息</button></p>
+            <ol id="messages"></ol>
+          </div>
+          <p id="room-paused" hidden>你仍可查看曾经收到的消息和附件。</p>
+          <form id="compose" hidden>
+            <label class="screen-reader" for="message">消息</label><textarea id="message" name="message" placeholder="写消息…" maxlength="2000" rows="2"></textarea>
+            <div class="actions">
+              <label class="file-picker">添加附件<input name="attachment" type="file"></label>
+              <button type="submit">发送</button>
+            </div>
+          </form>
+        </div>
+      </article>
+    </section>
+  </main>
+  <dialog id="panel" aria-labelledby="panel-title">
+    <header><h2 id="panel-title"></h2><form method="dialog"><button type="submit" class="plain" aria-label="关闭">关闭</button></form></header>
+    <p id="panel-notice" role="status" hidden></p>
+    <div id="panel-body"></div>
+  </dialog>
+</body>
+</html>

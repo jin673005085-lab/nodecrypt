@@ -57,3 +57,12 @@ export function getSavedRooms() {
 		.map(key => ({ name: key.slice(roomPrefix.length), hasPassword: localStorage.getItem(key) === 'locked' }))
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+export function matchesUsername(person, query) {
+	const normalize = value => value.normalize('NFKC').trim().toLocaleLowerCase('zh-CN');
+	const search = normalize(query);
+	const name = normalize(person.name);
+	if (!search.includes('#')) return name.includes(search);
+	const match = /^([^#]*)#([0-9]+)$/.exec(search);
+	return Boolean(match && Number(match[2]) === person.tag && (!match[1] || match[1] === name));
+}

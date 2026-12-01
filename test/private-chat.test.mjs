@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { ready, checkRoom, makeIdentity, makeChange, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from '../client/js/private-crypto.js';
+import { matchesUsername } from '../client/js/profile.js';
 import { PrivateChat } from '../worker/private-chat.js';
 import { digest, encode, identityProof, tagChangeProof, loginProof, random, roomProof } from '../client/js/private-protocol.js';
 
@@ -12,6 +13,13 @@ const prefix = '/api/private/';
 const setupCode = fresh();
 
 await ready;
+
+test('nickname and handle search disambiguate identical names', () => {
+  const people = [{ name: 'Melody', tag: 12 }, { name: 'melody', tag: 3456 }];
+  for (const [query, expected] of [['MELO', people], ['Melody＃0012', [people[0]]], ['#3456', [people[1]]], ['other#3456', []], ['#', []]]) {
+    assert.deepEqual(people.filter(person => matchesUsername(person, query)), expected);
+  }
+});
 
 test('registration picks an available suffix even when nearly all four-digit suffixes are reserved', () => {
   const used = Array.from({ length: 9999 }, (_, i) => ({ tag: i + 1 }));
@@ -143,7 +151,30 @@ test('invite-only enrollment and encrypted history survive profile edits, recove
     return payload;
   }
   await send(await snapshot(), 'Before joining');
+  const numberPath = `${path}/number`;
+  const requestsPath = `${path}/join-requests`;
+  assert.equal((await request(numberPath, undefined, admin)).number, null);
+  await request('rooms/join', { number: '123' }, member, 400);
+  const { number } = await request(numberPath, {}, admin);
+  assert.match(number, /^[1-9][0-9]{8}$/);
+  assert.equal((await request(numberPath, {}, admin)).number, number);
+  await request('rooms/join', { number }, null, 401);
+  await request(numberPath, undefined, member, 404);
+  for (const user of [member, member, outsider]) {
+    assert.deepEqual(await request('rooms/join', { number }, user), { status: 'pending' });
+  }
+  assert.equal((await request('rooms', undefined, admin))[0].pending_joins, 2);
+  assert.deepEqual((await request(requestsPath, undefined, admin)).map(person => person.id).sort(), [member.id, outsider.id].sort());
+  await request(`${path}/messages`, undefined, member, 404);
+  await request(requestsPath, { id: outsider.id }, admin);
   await request(`${path}/members`, makeChange(await snapshot(), admin.keys, 'add', member), admin);
+  assert.deepEqual(await request(requestsPath, undefined, admin), []);
+  assert.deepEqual(await request('rooms/join', { number }, member), { status: 'joined', id: room.id });
+  assert.equal((await request(numberPath, undefined, member)).number, number);
+  await request(numberPath, {}, member, 403);
+  await request(requestsPath, undefined, member, 403);
+  await request(requestsPath, { id: outsider.id }, member, 403);
+  await request('rooms/join', { number }, outsider);
   const joined = await snapshot(member);
   assert.equal(joined.members.length, 2);
   const socketUpgrade = await local.dispatchFetch(`${origin}${prefix}stream`, { headers: { Upgrade: 'websocket', Cookie: member.cookie, Origin: origin } });
@@ -231,6 +262,10 @@ test('invite-only enrollment and encrypted history survive profile edits, recove
   direct.signature = admin.keys.sign(roomProof(direct));
   direct.change = makeChange({ ...direct, version: 1, changes: [] }, admin.keys, 'add', member);
   await request('rooms', direct, admin);
+  const reverse = { id: `${member.id}.${crypto.randomUUID()}`, owner: member.id, name: admin.name, kind: 'direct', version: 1, changes: [] };
+  reverse.signature = member.keys.sign(roomProof(reverse));
+  reverse.change = makeChange(reverse, member.keys, 'add', admin);
+  assert.equal((await request('rooms', reverse, member)).id, direct.id);
   assert.equal((await request('rooms', undefined, admin)).find(item => item.id === direct.id).peer_id, member.id);
   await request(`rooms/${direct.id}/delete`, {}, admin, 403);
   await request(`${path}/delete`, {}, member, 403);
@@ -257,4 +292,5 @@ test('invite-only enrollment and encrypted history survive profile edits, recove
   }
   await request(`${path}/messages`, stale, admin, 404);
   await request('rooms', room, admin, 409);
+  await request('rooms/join', { number }, outsider, 404);
 });

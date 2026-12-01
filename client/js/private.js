@@ -1,8 +1,9 @@
 import fallbackAvatar from '../assets/favicon.svg';
 import '../css/private-media.css';
+import './private-viewport.js';
 import { clipboardFiles } from './private-clipboard.js';
 import { createMediaPreview } from './private-media.js';
-import { displayUsername, getProfile } from './profile.js';
+import { displayUsername, getProfile, matchesUsername } from './profile.js';
 import { MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_TAG, encode, isId, loginProof, identityProof, tagChangeProof, random, roomProof } from './private-protocol.js';
 import { ready, makeIdentity, verifiedPerson, makeChange, checkRoom, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from './private-crypto.js';
 import { THEMES } from './util.theme.js';
@@ -457,32 +458,52 @@ function newGroup() {
   input.focus();
 }
 
-async function showContacts() {
-  const loading = el('p', '正在加载联系人…');
-  panel('联系人', loading);
-  const people = (await api('people')).filter(person => person.id !== account.id).map(checkPerson);
-  if (!loading.isConnected || !$('panel').open) return;
-  if (!people.length) {
-    loading.textContent = '还没有其他联系人。';
-    return;
-  }
+async function showContacts(query = '') {
+  const [label, search] = field('搜索用户', { type: 'search', placeholder: '昵称、昵称#编号或 #编号', autocomplete: 'off', value: query });
+  const status = el('p', '正在加载联系人…');
+  status.setAttribute('role', 'status');
   const list = el('ul', '', 'panel-list contacts');
-  for (const person of people) {
-    const row = el('li');
-    const contact = button('', async () => {
-      const existing = rooms.find(room => room.kind === 'direct' && room.peer_id === person.id);
-      const id = existing?.id ?? await createRoom(person.name, person);
-      if (contact.isConnected && $('panel').open) {
-        $('panel').close();
-        openRoom(id);
-      }
-      void refresh();
-    });
-    contact.append(avatar(person.id), el('strong', nameOf(person)));
-    row.append(contact);
-    list.append(row);
-  }
-  loading.replaceWith(list);
+  panel('添加好友', label, status, list);
+  const people = (await api('people')).filter(person => person.id !== account.id).map(checkPerson);
+  if (!list.isConnected || !$('panel').open) return;
+  const render = () => {
+    const matches = people.filter(person => matchesUsername(person, search.value));
+    status.textContent = matches.length ? '' : '没有匹配的用户。';
+    status.hidden = matches.length > 0;
+    list.replaceChildren(...matches.map(person => {
+      const row = el('li');
+      const contact = button('', async () => {
+        const existing = rooms.find(room => room.kind === 'direct' && room.peer_id === person.id);
+        const id = existing?.id ?? await createRoom(person.name, person);
+        if (contact.isConnected && $('panel').open) {
+          $('panel').close();
+          openRoom(id);
+        }
+        void refresh();
+      });
+      contact.append(avatar(person.id), el('strong', nameOf(person)));
+      row.append(contact);
+      return row;
+    }));
+  };
+  search.addEventListener('input', render);
+  render();
+}
+
+function joinGroup() {
+  const [label, input] = field('九位群号', { required: true, inputMode: 'numeric', maxLength: 9, pattern: '[1-9][0-9]{8}', autocomplete: 'off' });
+  const form = formFor([label], '申请入群', async () => {
+    const result = await api('rooms/join', { number: input.value.trim() });
+    if (!form.isConnected || !$('panel').open) return;
+    if (result.status === 'joined') {
+      $('panel').close();
+      openRoom(result.id);
+    } else {
+      input.blur();
+      panel('申请已提交', el('p', '群主批准后，群聊会自动出现在会话列表里。'));
+    }
+  });
+  panel('加入群聊', form);
 }
 
 async function showMembers() {
@@ -491,10 +512,13 @@ async function showMembers() {
   const room = await getRoom(view.id);
   if (active !== view) return;
   const list = el('ul', '', 'panel-list');
-  const update = async (action, target) => {
+  const update = async (action, target, keepOpen = false) => {
     if (action === 'remove' && !confirm(target.id === account.id ? '退出后仍可查看已收到的历史。确定退出？' : `从群聊移除 ${nameOf(target)}？`)) return;
     await api(`${roomPath(room.id)}/members`, makeChange(room, identity, action, target));
-    if ($('panel').dataset.room === room.id) $('panel').close();
+    if ($('panel').dataset.room === room.id) {
+      if (keepOpen) await showMembers();
+      else $('panel').close();
+    }
     void refresh();
   };
   for (const person of room.members) {
@@ -506,8 +530,38 @@ async function showMembers() {
     list.append(row);
   }
   const controls = [list];
+  const path = roomPath(room.id);
+  if (room.active) {
+    const { number } = await api(`${path}/number`);
+    if (number) {
+      const [label, input] = field('群号', { value: number, readOnly: true });
+      controls.unshift(label, button('复制群号', () => copy(input)));
+    } else if (room.owner === account.id) {
+      const generate = button('生成群号', async () => {
+        await api(`${path}/number`, {});
+        if (generate.isConnected && $('panel').open) await showMembers();
+      });
+      controls.unshift(generate);
+    }
+  }
   if (room.active && room.owner === account.id) {
-    const [label, selected] = await peopleInput(room.members.map(person => person.id));
+    const [requests, [label, selected]] = await Promise.all([
+      api(`${path}/join-requests`), peopleInput(room.members.map(person => person.id)),
+    ]);
+    if (requests.length) {
+      const pending = el('ul', '', 'panel-list');
+      for (const person of requests.map(checkPerson)) {
+        const row = el('li');
+        row.append(avatar(person.id), el('span', nameOf(person)), button('同意', () => update('add', person, true)),
+          button('拒绝', async () => {
+            await api(`${path}/join-requests`, { id: person.id });
+            if (row.isConnected && $('panel').open) await showMembers();
+            void refresh();
+          }));
+        pending.append(row);
+      }
+      controls.push(el('h3', '入群申请'), pending);
+    }
     controls.push(formFor([label], '添加成员', () => {
       const person = selected();
       if (person) return update('add', person);
@@ -540,7 +594,7 @@ function closeDeletedRoom(view) {
   if ($('panel').dataset.room === view.id) $('panel').close();
   openRoom(null);
   outboxes.delete(view.id);
-  $('rooms-search').focus();
+  $('account-button').focus({ preventScroll: true });
   tell('此群聊已删除', false, 'notice');
 }
 
@@ -548,7 +602,7 @@ function renderRooms() {
   const listNode = $('room-list');
   const query = $('rooms-search').value.trim().toLocaleLowerCase();
   const visibleRooms = rooms.filter(room => roomLabel(room).toLocaleLowerCase().includes(query));
-  const key = JSON.stringify([query, visibleRooms.map(room => [room.id, roomLabel(room), room.active, room.peer_id]), active?.id]);
+  const key = JSON.stringify([query, visibleRooms.map(room => [room.id, roomLabel(room), room.active, room.peer_id, room.pending_joins]), active?.id]);
   if (listNode.dataset.key === key) return;
   const list = visibleRooms.map(room => {
     const item = el('li');
@@ -557,7 +611,8 @@ function renderRooms() {
     picture.setAttribute('aria-hidden', 'true');
     const text = el('span', '', 'room-item-text');
     const kind = room.kind === 'direct' ? '私聊' : '群聊';
-    text.append(el('strong', roomLabel(room)), el('small', room.active ? kind : '已退出 · 可查看历史'));
+    const subtitle = room.pending_joins ? `${kind} · ${room.pending_joins} 个入群申请` : kind;
+    text.append(el('strong', roomLabel(room)), el('small', room.active ? subtitle : '已退出 · 可查看历史'));
     node.append(picture, text);
     if (active?.id === room.id) node.setAttribute('aria-current', 'true');
     item.append(node);
@@ -566,6 +621,7 @@ function renderRooms() {
   listNode.dataset.key = key;
   listNode.replaceChildren(...list);
   $('room-list-empty').hidden = visibleRooms.length > 0;
+  $('people-search').hidden = !query || visibleRooms.length > 0;
   $('room-list-empty').textContent = query ? '没有匹配的会话' : '还没有会话';
 }
 
@@ -996,6 +1052,7 @@ composer.addEventListener('submit', event => {
 });
 $('older').addEventListener('click', () => run($('older'), () => active && getHistory(active, true)));
 $('rooms-search').addEventListener('input', renderRooms);
+$('people-search').addEventListener('click', () => run($('people-search'), () => showContacts($('rooms-search').value)));
 $('account-button').addEventListener('click', () => {
   menu.showModal();
   $('account-button').setAttribute('aria-expanded', 'true');
@@ -1006,7 +1063,7 @@ menu.addEventListener('click', event => {
 });
 for (const [id, action] of Object.entries({
   'menu-profile': showAccount, 'profile-settings': showAccount, 'wallpaper-settings': showWallpapers,
-  'new-group': newGroup, 'new-dm': showContacts, 'invites-button': () => showInvites(),
+  'new-group': newGroup, 'new-dm': showContacts, 'join-group': joinGroup, 'invites-button': () => showInvites(),
 })) {
   $(id).addEventListener('click', () => {
     menu.close();
@@ -1025,7 +1082,7 @@ $('members-close').addEventListener('click', () => {
 $('manage-members').addEventListener('click', () => run($('manage-members'), showMembers));
 $('back').addEventListener('click', () => {
   openRoom(null);
-  $('rooms-search').focus();
+  $('account-button').focus({ preventScroll: true });
 });
 window.addEventListener('online', () => { connect(); void refresh(true); });
 window.addEventListener('storage', (event) => { if (event.key === seedKey && account) location.reload(); });

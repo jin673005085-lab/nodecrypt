@@ -58,6 +58,7 @@
         </header>
         <ul id="room-list" aria-label="会话列表"></ul>
         <p id="room-list-empty" class="list-empty" hidden></p>
+        <button id="people-search" class="plain" type="button" hidden>搜索用户</button>
       </aside>
       <article class="conversation" aria-label="当前会话">
         <div id="empty-room" class="empty"><p>选择一个会话</p></div>
@@ -117,7 +118,8 @@
     <div class="drawer-actions">
       <button id="profile-settings" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/></svg>我的账户</button>
       <button id="new-group" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a3 3 0 0 1 0 6m0 4a4 4 0 0 1 4 4v2"/></svg>创建群聊</button>
-      <button id="new-dm" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 7h4m-4 5h4m-4 5h4m3-1a3 3 0 0 1 6 0"/><circle cx="13" cy="9" r="1.8"/></svg>联系人</button>
+      <button id="new-dm" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 7h4m-4 5h4m-4 5h4m3-1a3 3 0 0 1 6 0"/><circle cx="13" cy="9" r="1.8"/></svg>添加好友</button>
+      <button id="join-group" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 7 20m10-16-2 16M4 9h16M3 15h16"/></svg>加入群聊</button>
       <hr>
       <button id="wallpaper-settings" class="plain" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><path d="m5 18 5-5 3 3 4-5 4 5"/></svg>聊天壁纸</button>
       <a id="proxy-settings" class="drawer-link" href="/_desktop/proxy-settings" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6.5 13a8.5 8.5 0 0 1 11 0M10 17a3 3 0 0 1 4 0m-2 3h.01"/></svg>网络代理</a>

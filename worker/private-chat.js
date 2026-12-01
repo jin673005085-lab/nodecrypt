@@ -121,6 +121,8 @@ export class PrivateChat {
       CREATE TABLE IF NOT EXISTS pairings (id TEXT PRIMARY KEY, payload TEXT NOT NULL, owner TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(id), name TEXT NOT NULL, kind TEXT NOT NULL, signature TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS deleted_rooms (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS group_numbers (room TEXT PRIMARY KEY REFERENCES rooms(id), number TEXT UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS join_requests (room TEXT NOT NULL REFERENCES rooms(id), account TEXT NOT NULL REFERENCES accounts(id), PRIMARY KEY(room, account));
       CREATE TABLE IF NOT EXISTS members (room TEXT NOT NULL REFERENCES rooms(id), account TEXT NOT NULL REFERENCES accounts(id), active INTEGER NOT NULL, PRIMARY KEY(room, account));
       CREATE TABLE IF NOT EXISTS member_changes (room TEXT NOT NULL REFERENCES rooms(id), version INTEGER NOT NULL, previous TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, box TEXT, signature TEXT NOT NULL, PRIMARY KEY(room, version));
       CREATE INDEX IF NOT EXISTS members_account ON members(account);
@@ -185,11 +187,13 @@ export class PrivateChat {
     if (method === 'GET' && path === 'people') return json(this.list('SELECT id, name, tag, box, proof FROM accounts ORDER BY tag'));
     if (method === 'GET' && path === 'rooms') return json(this.list(`
       SELECT r.*, m.active, p.id AS peer_id, p.name AS peer_name, p.tag AS peer_tag,
+        CASE WHEN r.owner = m.account THEN (SELECT COUNT(*) FROM join_requests WHERE room = r.id) ELSE 0 END AS pending_joins,
         (SELECT MAX(k.seq) FROM recipients k JOIN messages msg ON msg.seq = k.seq WHERE k.account = m.account AND msg.room = r.id) AS last
       FROM members m JOIN rooms r ON r.id = m.room
       LEFT JOIN members peer ON r.kind = 'direct' AND peer.room = r.id AND peer.account != m.account
       LEFT JOIN accounts p ON p.id = peer.account WHERE m.account = ? ORDER BY last DESC, r.name`, session.account.id));
     if (method === 'POST' && path === 'rooms') return this.createRoom(session.account, data);
+    if (method === 'POST' && path === 'rooms/join') return this.requestJoin(session.account, data);
     const [prefix, id, action, part, extra] = path.split('/');
     if (prefix !== 'rooms' || !validRoom(id) || extra !== undefined) fail(404, '未找到请求');
     const room = this.one('SELECT r.*, m.active FROM rooms r JOIN members m ON m.room = r.id WHERE r.id = ? AND m.account = ?', id, session.account.id);
@@ -202,6 +206,8 @@ export class PrivateChat {
     if (method === 'GET' && action === 'messages' && !part) return this.history(session.account, room, url.searchParams);
     if (method === 'GET' && action === 'file' && part) return this.attachment(session.account, room, part);
     if (method === 'POST' && action === 'delete' && part === undefined) return this.deleteGroup(session.account, room);
+    if (action === 'number' && !part && (method === 'GET' || method === 'POST')) return this.groupNumber(session.account, room, method);
+    if (action === 'join-requests' && !part && (method === 'GET' || method === 'POST')) return this.joinRequests(session.account, room, method, data);
     if (method === 'POST' && action === 'members' && !part) return this.updateMembers(session.account, room, data);
     if (method === 'POST' && action === 'messages' && !part) return this.send(session.account, room, request);
     fail(404, '未找到请求');
@@ -397,6 +403,7 @@ export class PrivateChat {
     if (Boolean(target?.active) === adding) fail(409, adding ? '成员已在群里' : '成员已退出');
     if (adding && this.one('SELECT COUNT(*) AS count FROM members WHERE room = ? AND active = 1', room.id).count >= MAX_MEMBERS) fail(409, `群成员上限为 ${MAX_MEMBERS} 人`);
     this.sql.exec('INSERT INTO members VALUES (?, ?, ?) ON CONFLICT(room, account) DO UPDATE SET active = excluded.active', room.id, change.target, Number(adding));
+    if (adding) this.sql.exec('DELETE FROM join_requests WHERE room = ? AND account = ?', room.id, change.target);
     this.sql.exec('INSERT INTO member_changes VALUES (?, ?, ?, ?, ?, ?, ?, ?)', room.id, change.version, change.previous, change.actor, change.action, change.target, change.box, change.signature);
     this.sql.exec('UPDATE rooms SET version = ? WHERE id = ?', change.version, room.id);
   }
@@ -431,6 +438,40 @@ export class PrivateChat {
     return json({ id });
   }
 
+  groupNumber(account, room, method) {
+    if (!room.active || room.kind !== 'group') fail(403, '无法查看此群号');
+    if (method === 'POST' && room.owner !== account.id) fail(403, '只有群主可以生成群号');
+    const current = this.one('SELECT number FROM group_numbers WHERE room = ?', room.id);
+    if (current || method === 'GET') return json({ number: current?.number ?? null });
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const number = String(100_000_000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900_000_000);
+      const saved = this.one('INSERT INTO group_numbers VALUES (?, ?) ON CONFLICT(number) DO NOTHING RETURNING number', room.id, number);
+      if (saved) return json(saved);
+    }
+    fail(503, '暂时无法生成群号，请重试');
+  }
+
+  requestJoin(account, data) {
+    if (typeof data?.number !== 'string' || !/^[1-9][0-9]{8}$/.test(data.number)) fail(400, '请输入九位群号');
+    const room = this.one(`SELECT r.id, r.owner, m.active FROM group_numbers n JOIN rooms r ON r.id = n.room
+      LEFT JOIN members m ON m.room = r.id AND m.account = ? WHERE n.number = ?`, account.id, data.number);
+    if (!room) fail(404, '群号不存在');
+    if (room.active) return json({ status: 'joined', id: room.id });
+    const added = this.one('INSERT INTO join_requests VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING account', room.id, account.id);
+    if (added) this.notify([room.owner], { room: room.id });
+    return json({ status: 'pending' });
+  }
+
+  joinRequests(account, room, method, data) {
+    if (!room.active || room.kind !== 'group' || room.owner !== account.id) fail(403, '只有群主可以查看和处理入群申请');
+    if (method === 'GET') return json(this.list(`SELECT a.id, a.name, a.tag, a.box, a.proof FROM join_requests j
+      JOIN accounts a ON a.id = j.account WHERE j.room = ? ORDER BY a.tag`, room.id));
+    if (!isId(data?.id)) fail(400, '申请人无效');
+    this.sql.exec('DELETE FROM join_requests WHERE room = ? AND account = ?', room.id, data.id);
+    this.notify([account.id], { room: room.id });
+    return json({ ok: true });
+  }
+
   deleteGroup(account, room) {
     if (room.kind !== 'group' || room.owner !== account.id || !room.active) fail(403, '只有群主可以删除群聊');
     const users = this.transaction(() => {
@@ -440,6 +481,8 @@ export class PrivateChat {
       this.sql.exec('DELETE FROM recipients WHERE seq IN (SELECT seq FROM messages WHERE room = ?)', room.id);
       this.sql.exec('DELETE FROM messages WHERE room = ?', room.id);
       this.sql.exec('DELETE FROM member_changes WHERE room = ?', room.id);
+      this.sql.exec('DELETE FROM join_requests WHERE room = ?', room.id);
+      this.sql.exec('DELETE FROM group_numbers WHERE room = ?', room.id);
       this.sql.exec('DELETE FROM members WHERE room = ?', room.id);
       this.sql.exec('DELETE FROM rooms WHERE id = ?', room.id);
       return members.map(({ account }) => account);

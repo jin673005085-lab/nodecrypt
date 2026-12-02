@@ -37,7 +37,8 @@ test('media previews are lazy, safe, bounded and released', async (t) => {
   assert.equal(createMediaPreview({ name: 'unknown.xyz', type: '' }, () => {}), null);
 
   let calls = 0;
-  const image = createMediaPreview({ name: 'old.GIF', type: '' }, async () => { calls++; return new Uint8Array([1]); });
+  let opened = 0;
+  const image = createMediaPreview({ name: 'old.GIF', type: '' }, async () => { calls++; return new Uint8Array([1]); }, () => { opened++; });
   assert.equal(calls, 0);
   observe.at(-1).show();
   await tick();
@@ -45,6 +46,9 @@ test('media previews are lazy, safe, bounded and released', async (t) => {
   assert.equal(blobs.at(-1).type, 'image/gif');
   assert.equal(image.node.firstElementChild.tagName, 'img');
   assert.equal(image.node.firstElementChild.alt, 'old.GIF');
+  image.node.firstElementChild.listeners.click();
+  image.node.firstElementChild.listeners.keydown({ key: ' ', preventDefault() {} });
+  assert.equal(opened, 2);
   image.dispose();
   image.dispose();
   assert.deepEqual(revoked, ['blob:test-1']);

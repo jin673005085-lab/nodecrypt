@@ -108,6 +108,18 @@
     </section>
   </main>
   <div id="desktop-splash" aria-hidden="true" hidden><img width="80" height="80" alt=""></div>
+  <dialog id="attachment-viewer" aria-labelledby="attachment-viewer-title">
+    <header>
+      <h2 id="attachment-viewer-title" data-viewer-title></h2>
+      <details class="viewer-menu">
+        <summary aria-label="附件操作" title="附件操作">⋯</summary>
+        <button type="button" data-viewer-download>下载</button>
+      </details>
+      <form method="dialog"><button type="submit" class="plain icon-button" aria-label="关闭附件查看器">×</button></form>
+    </header>
+    <p data-viewer-notice role="status"></p>
+    <div class="viewer-content" data-viewer-content></div>
+  </dialog>
   <dialog id="account-menu" aria-labelledby="menu-name">
     <header class="drawer-header">
       <button id="menu-profile" type="button" class="plain" title="我的账户">

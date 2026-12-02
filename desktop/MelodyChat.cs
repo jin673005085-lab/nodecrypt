@@ -14,7 +14,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class MelodyChat : Form
 {
-    private static readonly Uri ChatUrl = new Uri("https://melody-chat.meloddy.ccwu.cc/");
+    private static readonly Uri ChatUrl = new Uri("https://chat.meloddy.kdns.fr/");
     private static readonly string DataFolder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Melody Chat");
 

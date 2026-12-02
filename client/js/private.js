@@ -3,6 +3,7 @@ import '../css/private-media.css';
 import './private-viewport.js';
 import { clipboardFiles } from './private-clipboard.js';
 import { createMediaPreview } from './private-media.js';
+import { createAttachmentViewer } from './private-viewer.js';
 import { displayUsername, getProfile, matchesUsername } from './profile.js';
 import { MAX_AVATAR, MAX_AVATAR_EDGE, AVATAR_TYPES, MAX_FILE, MAX_TAG, encode, isId, loginProof, identityProof, tagChangeProof, random, roomProof } from './private-protocol.js';
 import { ready, makeIdentity, verifiedPerson, makeChange, checkRoom, encryptMessage, openMessage, openAttachment, pairId, wrapRecovery, unwrapRecovery } from './private-crypto.js';
@@ -24,6 +25,7 @@ let avatars = new Map();
 const profiles = new Map();
 const outboxes = new Map();
 const timeline = $('timeline');
+const openAttachmentViewer = createAttachmentViewer($('attachment-viewer'));
 const nearBottom = () => timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
 const scrollToLatest = () => { timeline.scrollTop = timeline.scrollHeight; };
 let rooms = [];
@@ -632,6 +634,7 @@ function setMembers(open) {
 
 function openRoom(id) {
   if (active?.id === id) return;
+  if ($('attachment-viewer').open) $('attachment-viewer').close();
   if (active) {
     for (const dispose of active.previews) dispose();
     active.outbox.draft = editor.value;
@@ -699,15 +702,33 @@ function bubble(view, message, animate) {
   try {
     const contents = openMessage(view.id, identity, message);
     pin(`melody:identity:${message.tag}`, message.sender);
-    item.append(messageHeader({ ...message, id: message.sender }, message.created));
+    const header = messageHeader({ ...message, id: message.sender }, message.created);
+    item.append(header);
     if (contents.text) item.append(el('p', contents.text));
     if (message.file) {
-      const preview = createMediaPreview(contents.attachment, () => readAttachment(view.id, message));
+      const attachment = contents.attachment;
+      const load = () => readAttachment(view.id, message);
+      const save = () => saveAttachment(view.id, message, attachment.name);
+      const open = () => openAttachmentViewer(attachment, load, save);
+      const preview = createMediaPreview(attachment, load, open);
       if (preview) {
+        const menu = el('details', '', 'viewer-menu');
+        const trigger = el('summary', '⋯');
+        trigger.setAttribute('aria-label', `附件操作 ${attachment.name}`);
+        menu.append(trigger, button('下载', async () => {
+          menu.open = false;
+          trigger.focus();
+          await save();
+        }));
+        header.append(menu);
         item.append(preview.node);
         view.previews.push(preview.dispose);
+      } else {
+        const card = button('', open, 'attachment-card');
+        card.setAttribute('aria-label', `打开附件 ${attachment.name}`);
+        card.append(el('span', '📄', 'attachment-icon'), el('span', attachment.name || '附件', 'attachment-name'), el('span', '›', 'attachment-arrow'));
+        item.append(card);
       }
-      item.append(button(`下载 ${contents.attachment.name}`, () => saveAttachment(view.id, message, contents.attachment.name)));
     }
     if (pending) {
       view.outbox.entries.delete(pending.id);

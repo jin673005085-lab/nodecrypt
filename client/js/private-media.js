@@ -24,11 +24,16 @@ function drain() {
   }
 }
 
-export function createMediaPreview(meta, loadBytes) {
+export function mediaType(meta) {
   const name = typeof meta?.name === 'string' ? meta.name : '';
   let type = typeof meta?.type === 'string' ? meta.type.trim().toLowerCase() : '';
   if (!type || type === 'application/octet-stream') type = extensions[name.split('.').pop().toLowerCase()] || '';
-  const kind = Object.hasOwn(types, type) && types[type];
+  return Object.hasOwn(types, type) ? { type, kind: types[type] } : null;
+}
+
+export function createMediaPreview(meta, loadBytes, open) {
+  const name = typeof meta?.name === 'string' ? meta.name : '';
+  const { type, kind } = mediaType(meta) || {};
   if (!kind || typeof loadBytes !== 'function' || typeof IntersectionObserver === 'undefined') return null;
 
   const node = document.createElement('div');
@@ -45,20 +50,31 @@ export function createMediaPreview(meta, loadBytes) {
         if (job.disposed) return;
         url = URL.createObjectURL(new Blob([bytes], { type }));
         const media = document.createElement(kind === 'image' ? 'img' : 'video');
-        if (kind === 'image') media.alt = name || '图片附件';
-        else {
+        if (kind === 'image') {
+          media.alt = name || '图片附件';
+          if (open) {
+            media.tabIndex = 0;
+            media.setAttribute('role', 'button');
+            media.setAttribute('aria-label', `打开图片 ${name}`);
+            media.addEventListener('click', open);
+            media.addEventListener('keydown', event => {
+              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
+            });
+          }
+        } else {
           media.controls = true;
+          media.setAttribute('controlslist', 'nodownload');
           media.preload = 'metadata';
           media.setAttribute('aria-label', name || '视频附件');
         }
         media.addEventListener('error', () => {
-          if (!job.disposed) node.textContent = '预览失败，请下载附件查看';
+          if (!job.disposed) node.textContent = '预览失败，可通过附件菜单下载。';
         }, { once: true });
         media.src = url;
         node.removeAttribute('role');
         node.replaceChildren(media);
       } catch {
-        if (!job.disposed) node.textContent = '预览失败，请下载附件查看';
+        if (!job.disposed) node.textContent = '预览失败，可通过附件菜单下载。';
       }
     },
   };
